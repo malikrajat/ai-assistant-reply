@@ -29,6 +29,7 @@ import {
   GenerateReplyResponse,
   UserSettings,
 } from "./types/index.js";
+import { formatMention, surfaceSupportsMention } from "./utils/mentions.js";
 
 console.log("[Content Script] LinkedIn AI Reply Assistant loaded");
 
@@ -459,11 +460,16 @@ async function handleGenerate(
       surface: context.surface,
       mode: context.mode,
       recipientName: context.recipientName,
+      mention: context.mention,
       draft: context.draft,
     };
 
     console.log(
-      `[Content Script] Generating for surface=${context.surface} mode=${context.mode} (${context.contextText.length} chars)`
+      `[Content Script] Generating for surface=${context.surface} mode=${context.mode} (${context.contextText.length} chars)${
+        context.mention
+          ? `, mention=${context.mention.username || context.mention.name || "unknown"}`
+          : ""
+      }`
     );
 
     const response = await sendGenerateReplyMessage(payload);
@@ -548,12 +554,28 @@ function displayReply(
   }
 
   const charLimit = getSurfaceLimit(context.surface, settings.maxLength);
+
+  // Tell the user up front whether the text they are about to insert tags the
+  // person, instead of leaving an untagged reply to be discovered after posting.
+  const taggingEnabled =
+    settings.mentionRecipient !== false && surfaceSupportsMention(context.surface);
+  const expectedMention = taggingEnabled
+    ? formatMention(context.mention, settings.mentionStyle)
+    : undefined;
+  const taggedMention =
+    expectedMention &&
+    reply.trim().toLowerCase().startsWith(expectedMention.toLowerCase())
+      ? expectedMention
+      : undefined;
+
   const modal = new ReplyModal();
   currentModal = modal;
 
   modal.show(reply, usageCount, settings.rateLimit, {
     label: composer.label,
     charLimit,
+    mention: taggedMention,
+    mentionMissing: Boolean(taggingEnabled && !taggedMention),
   });
 
   modal.onAction((action, text) => {

@@ -21,6 +21,10 @@ const providersSource = readFileSync(
   resolve(rootDir, "src/utils/providers.ts"),
   "utf8"
 );
+const mentionsSource = readFileSync(
+  resolve(rootDir, "src/utils/mentions.ts"),
+  "utf8"
+);
 
 const compilerOptions = {
   module: ts.ModuleKind.ESNext,
@@ -39,6 +43,11 @@ writeFileSync(
   ts.transpileModule(providersSource, { compilerOptions }).outputText,
   "utf8"
 );
+writeFileSync(
+  join(workDir, "mentions.mjs"),
+  ts.transpileModule(mentionsSource, { compilerOptions }).outputText,
+  "utf8"
+);
 
 const modulePath = join(workDir, "api.mjs");
 writeFileSync(
@@ -53,6 +62,9 @@ writeFileSync(
 const api = await import(pathToFileURL(modulePath).href);
 const providersModule = await import(
   pathToFileURL(join(workDir, "providers.mjs")).href
+);
+const mentions = await import(
+  pathToFileURL(join(workDir, "mentions.mjs")).href
 );
 
 const DEFAULT_PROVIDERS = Object.fromEntries(
@@ -193,6 +205,116 @@ const greetingPrompt = api.buildPrompt(
 check(
   "greeting prompt mentions the occasion",
   /anniversary/i.test(greetingPrompt) && /1-2 warm/i.test(greetingPrompt)
+);
+
+// ------------------------------------------------- recipient @mentions ------
+
+check(
+  "profile username is read from a /in/ URL",
+  mentions.usernameFromProfileUrl(
+    "https://www.linkedin.com/in/priya-sharma/?originalSubdomain=in"
+  ) === "priya-sharma"
+);
+check(
+  "non-profile URLs have no username",
+  mentions.usernameFromProfileUrl(
+    "https://www.linkedin.com/company/northwind/"
+  ) === undefined
+);
+
+const nameMention = mentions.formatMention(
+  { name: "Priya Sharma", username: "priya-sharma" },
+  "name"
+);
+const usernameMention = mentions.formatMention(
+  { name: "Priya Sharma", username: "priya-sharma" },
+  "username"
+);
+
+check(
+  "display-name mention is formatted",
+  nameMention === "@Priya Sharma",
+  `(${nameMention})`
+);
+check(
+  "username mention is formatted",
+  usernameMention === "@priya-sharma",
+  `(${usernameMention})`
+);
+check(
+  "username style falls back to the display name",
+  mentions.formatMention({ name: "Priya Sharma" }, "username") ===
+    "@Priya Sharma"
+);
+
+const body = "Thanks for the update - the platform work sounds great.";
+const tagged = mentions.applyMention(body, nameMention);
+
+check(
+  "mention is prepended to the generated body",
+  tagged === `@Priya Sharma ${body}`,
+  `(${tagged})`
+);
+check(
+  "mention is added only once",
+  mentions.applyMention(tagged, nameMention) === tagged
+);
+check(
+  "a mention the model wrote itself is replaced, not doubled",
+  mentions.applyMention(`@Priya Sharma ${body}`, nameMention) === `@Priya Sharma ${body}`
+);
+check(
+  "a first-name-only mention is replaced, not doubled",
+  mentions.applyMention(`@Priya ${body}`, nameMention) === `@Priya Sharma ${body}`
+);
+check(
+  "a text that merely starts with @ is not truncated",
+  mentions.applyMention("@channel please review this.", nameMention) ===
+    "@Priya Sharma @channel please review this.",
+  `(${mentions.applyMention("@channel please review this.", nameMention)})`
+);
+check(
+  "every composer with a recipient can be tagged",
+  ["comment", "message", "generic", "invite", "greeting"].every((surface) =>
+    mentions.surfaceSupportsMention(surface)
+  ) && !mentions.surfaceSupportsMention("post")
+);
+check(
+  "degree badges are stripped from scraped names",
+  mentions.cleanMentionName("Priya Sharma • 3rd") === "Priya Sharma",
+  `(${mentions.cleanMentionName("Priya Sharma • 3rd")})`
+);
+check(
+  "duplicated screen-reader names are collapsed",
+  mentions.cleanMentionName("Priya Sharma Priya Sharma") === "Priya Sharma"
+);
+check(
+  "UI sentences are never used as a name",
+  mentions.cleanMentionName("Add a note to your invitation") === undefined &&
+    mentions.cleanMentionName("Congratulate Priya on her work anniversary") ===
+      undefined
+);
+check(
+  "a name with a headline attached is rejected",
+  mentions.cleanMentionName("Priya Sharma - Engineering Manager at Northwind") ===
+    undefined
+);
+
+const mentionPrompt = api.buildPrompt(
+  "I am happy to share that I am starting a new position at Northwind Labs!",
+  settings,
+  {
+    surface: "message",
+    mode: "reply",
+    charLimit: 300,
+    mentionText: "@Priya Sharma",
+  }
+);
+
+check(
+  "prompt tells the model the mention is added automatically",
+  /mention of the recipient/i.test(mentionPrompt) &&
+    /Do not\s+write an @mention/i.test(mentionPrompt)
 );
 
 // ---------------------------------------------------------- provider wiring --

@@ -22,6 +22,8 @@ export interface PromptMeta {
   mode?: GenerationMode;
   authorName?: string;
   recipientName?: string;
+  /** Set when an @mention is prepended after generation. */
+  mentionText?: string;
   draft?: string;
   charLimit?: number;
 }
@@ -142,6 +144,14 @@ and never mention instructions, character limits, placeholders or the drafting p
 Even if the context is thin, write the best short reply you can from what is there -
 the text you return is posted publicly exactly as written.`
   );
+
+  if (meta.mentionText) {
+    sections.push(
+      `A mention of the recipient ("@username") is added automatically before your text. Do not
+write an @mention, a greeting, a salutation or the recipient's name yourself - start directly
+with the body of the text, and use the whole character budget for that body.`
+    );
+  }
 
   if (meta.authorName) {
     sections.push(`Written by / addressed to: ${meta.authorName}`);

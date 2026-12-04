@@ -1,7 +1,7 @@
 # LinkedIn AI Reply Assistant
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.1.0">
+  <img src="https://img.shields.io/badge/version-1.2.3-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.2.1">
   <img src="https://img.shields.io/badge/Manifest-V3-success" alt="Manifest V3">
   <img src="https://img.shields.io/badge/Chrome-91%2B-blue?logo=googlechrome&logoColor=white" alt="Chrome 91 or newer">
   <img src="https://img.shields.io/badge/TypeScript-strict-blue?logo=typescript&logoColor=white" alt="Strict TypeScript">
@@ -178,6 +178,8 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 - **Review before posting**: edit, regenerate, copy or insert from the modal; nothing is auto-submitted
 - **Grounded context chain**: your draft → selected page text → the nearest prose block, never the whole feed
 - **Announcement awareness**: posts about a new role, promotion, anniversary or graduation get a congratulation prompt instead of generic commentary
+- **Recipient @mentions**: generated comments, messages and notes are prefixed with the person's `@mention` — display name or profile username — so the reply actually tags the author or recipient
+- **Deterministic tagging**: the mention is added after the model answers, not requested in the prompt, so it is always exact and never duplicated
 - **Text clean-up**: markdown mentions, bare URLs, zero-width characters, "see more" tails and scraped LinkedIn UI strings are removed before the model sees them
 - **Fabrication guardrails**: the prompt forbids inventing names, companies, dates or numbers, and forbids mentioning that the text was AI generated
 - **Human-like insertion**: native `insertText` first, word-chunked typing next, a direct DOM fallback last, and a read-back check so a failure is reported instead of hidden
@@ -213,6 +215,11 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 A composer is classified from LinkedIn's selectors first, then from the field's `aria-label`,
 `placeholder` or dialog heading. Unknown layouts still get a sensible prompt instead of no
 button at all.
+
+Comments, messages, connection notes and renamed (generic) composers are also prefixed with the
+person's `@mention`, so the generated text tags them. Post drafts are never tagged. If the page
+does not name the recipient, the modal says so instead of silently returning untagged text. See
+[Recipient Mentions](#recipient-mentions).
 
 ---
 
@@ -573,6 +580,56 @@ The modal shows the generated text with the current tone and character budget. F
 **Default action** controls whether the primary path is auto-insert or manual copy. Either way,
 the modal appears first — the setting changes the emphasis, not the review step.
 
+### Recipient Mentions
+
+Every generated comment, message or note starts with the person's @mention:
+
+```text
+@Priya Sharma Thanks for the update on the platform migration - happy to dig into the
+trade-offs you mentioned.
+```
+
+- **Who is tagged**: the post author for a comment, the other person in the conversation for a
+  message (read from the thread header), and the invitee for a connection note (read from the
+  dialog). When only a display name is known, that is used instead of the username.
+- **Fallback chain**: post actor block → profile link at the top of the post → dialog header →
+  accessible labels such as `Open control menu for post by …` / `View …'s profile` → nearest
+  profile link in the surrounding card → the `/in/<username>/` page the tab is on (with the
+  profile heading as the name). A restyled feed, dialog or composer therefore still resolves
+  the person. Comment/reply sections are skipped, so a commenter is never mistaken for the author.
+- **Renamed composers are covered**: a comment box that LinkedIn restyles so it is classified as
+  a generic text box is still tagged — the resolver looks for the surrounding post, not just the
+  surface label.
+- **How it is written**: `@Priya Sharma` by default — the same text LinkedIn's own mention picker
+  inserts. Switch **Mention Format** to **Profile username** for `@priya-sharma`, read from the
+  `/in/<username>/` profile URL.
+- **Added after generation**: the model is told to start directly with the body, and the mention
+  is prepended in the service worker. That keeps it exact, stops it from being dropped or
+  invented, and prevents a second `@` line when you regenerate.
+- **Visible before inserting**: the review modal shows `Tagging @Priya Sharma`, or an amber
+  "No recipient could be read from the page" note with the manual fallback: type `@Name` at the
+  start of the editable box.
+- **Character budget**: the mention counts towards the limit, so the body is generated against
+  the remaining budget — important for the 300-character connection-note cap.
+- **Turn it off**: uncheck **Tag the recipient with @username** in Behavior Settings.
+
+Tag names and the resolved target are logged to the page console, so a missing tag can be traced
+without guessing. When nothing is found the log includes what the scraper inspected:
+
+```text
+[Composers] Mention target for comment: Priya Sharma (/priya-sharma)
+[Composers] No mention target found for this generic composer {
+  page: "https://www.linkedin.com/feed/",
+  inPost: false, inMessageThread: false, inDialog: false,
+  profileLinks: 2, nearbyLabels: ["Open control menu for post by Priya Sharma"],
+  firstProfileLinks: ["Priya Sharma -> https://www.linkedin.com/in/priya-sharma/", …]
+}
+```
+
+The mention is generated as text. If LinkedIn's editor does not convert it into a linked mention
+on its own, type `@` once in the text box and pick the person from the picker; your text stays
+where it is. Connection notes do not have a mention picker, so there the tag is text only.
+
 ### Popup
 
 Click the extension icon to see:
@@ -584,8 +641,8 @@ Click the extension icon to see:
 ### Full Settings
 
 The options page configures the provider, key, model, custom base URL, tone, maximum length,
-default action, daily limit, stealth mode and floating button. It also shows usage, the reset
-time, a manual counter reset and a **Test Connection** button.
+default action, daily limit, stealth mode, floating button and recipient mentions. It also shows
+usage, the reset time, a manual counter reset and a **Test Connection** button.
 
 ---
 
@@ -606,6 +663,8 @@ time, a manual counter reset and a **Test Connection** button.
 | `rateLimit` | number | `50` | 1–10,000 (options input caps at 1,000) | Daily request limit |
 | `stealthMode` | boolean | `true` | `true` / `false` | Word-chunked typing vs an instant write |
 | `floatingButton` | boolean | `true` | `true` / `false` | Show the ✨ button on the focused text box |
+| `mentionRecipient` | boolean | `true` | `true` / `false` | Prefix generated text with the recipient's @mention |
+| `mentionStyle` | string | `"name"` | `name` \| `username` | `@Priya Sharma` or `@priya-sharma` |
 
 ### Storage layout
 
@@ -1275,7 +1334,7 @@ when extending or debugging it.
 
 | Direction | Type | Payload | Purpose |
 | --- | --- | --- | --- |
-| Content → service worker | `GENERATE_REPLY` | `{ postText, authorName?, surface?, mode?, recipientName?, draft? }` | Request a reply for a composer |
+| Content → service worker | `GENERATE_REPLY` | `{ postText, authorName?, surface?, mode?, recipientName?, mention?, draft? }` | Request a reply for a composer |
 | Content → service worker | `GET_SETTINGS` | `{}` | Load settings on boot |
 | Service worker → content | `GenerateReplyResponse` | `{ success, reply?, error?, usageCount?, rateLimitReached? }` | Result of a generation |
 | Service worker → content | `SETTINGS_RESPONSE` | `{ settings }` | Current normalized settings |
@@ -1294,10 +1353,12 @@ why an idle extension still works on the first click after a restart.
 | `mode` | `reply` \| `compose` | Reply to existing text or write something new |
 | `authorName` | string? | Post author, included when known |
 | `recipientName` | string? | Message recipient, truncated to 120 characters |
+| `mention` | `{ name?, username? }`? | Person to tag; the service worker turns it into the `@mention` |
 | `draft` | string? | Your own draft, cleaned and passed as context |
 
 `charLimit` is derived from the surface and `settings.maxLength`, then passed to the prompt
-builder. Invite notes are clamped to 300 characters.
+builder. Invite notes are clamped to 300 characters. When a mention is added, its length is
+subtracted from the prompt budget so the posted text still fits.
 
 ### Generation Outputs
 
@@ -1319,6 +1380,7 @@ builder. Invite notes are clamped to 300 characters.
 | `utils/composers.ts` | `findComposers()`, `classifySurface()`, `getComposerContext()`, `getSurfaceLimit()`, `insertTextIntoComposer()`, `findCommentContainers()`, `findCommentTriggers()`, `openCommentEditor()` | Finds, classifies and reads every composer |
 | `utils/dom.ts` | `SELECTORS`, `extractPostData()`, `findPostText()` | LinkedIn selectors and post extraction |
 | `utils/text.ts` | `cleanupText()`, `truncate()`, `looksLikeNews()`, `looksLikeContent()` | Scraped-text cleanup and heuristic detection |
+| `utils/mentions.ts` | `usernameFromProfileUrl()`, `formatMention()`, `applyMention()`, `surfaceSupportsMention()` | Recipient @mention formatting and duplicate-safe insertion |
 | `utils/typing.ts` | `insertIntoContentEditable()`, `insertTextIntoFormControl()`, `verifyInsertion()`, `simulateTyping()`, `fastInsert()` | Native-first insertion with a verified fallback |
 | `utils/storage.ts` | `getSettings()`, `saveSettings()`, `getUsage()`, `saveUsage()`, `resetUsageIfExpired()`, `normalizeSettings()`, `clearAllData()` | Chrome storage, defaults and migration |
 | `utils/rateLimit.ts` | `trackUsage()`, `checkRateLimit()`, `resetUsage()`, `getRemainingUsage()`, `getTimeUntilReset()` | Daily counter and reset window |
@@ -1334,10 +1396,12 @@ A request is assembled in this order:
 2. **Surface instruction** — comment, message, invite, greeting, post or generic, with the budget
 3. **Output rules** — plain text only, no preamble, no invented facts, no AI disclosure, no
    questions, no placeholders
-4. **Participants** — author and/or recipient when available
-5. **Delimited context** — the exact text being answered, inside triple quotes
-6. **Draft** — your partially typed text, when present
-7. **Grounding clause** — the reply must reference something concrete from the context
+4. **Mention notice** — when the recipient is tagged, the model is told to start with the body
+   because the `@mention` is prepended afterwards
+5. **Participants** — author and/or recipient when available
+6. **Delimited context** — the exact text being answered, inside triple quotes
+7. **Draft** — your partially typed text, when present
+8. **Grounding clause** — the reply must reference something concrete from the context
 
 The system prompt is fixed: write short, natural LinkedIn text; follow instructions exactly; stay
 grounded; return only the finished text.
@@ -1662,6 +1726,57 @@ other provider names are trademarks of their respective owners.
 Release history and downloadable builds live on the
 [GitHub releases page](https://github.com/malikrajat/ai-assistant-reply/releases).
 
+### 1.2.3 — Redesigned-feed support
+
+- LinkedIn's redesigned feed dropped `data-urn`, `article` and the `feed-shared-*` class names and
+  now uses hashed CSS-module classes with a TipTap/ProseMirror editor, so the post actor block can
+  no longer be found by class name
+- The author is now also read from accessible labels that survive redesigns:
+  `Open control menu for post by <Name>` and `View <Name>'s profile`
+- The nearest-profile-link walk goes deeper (14 ancestors) and only accepts links above the
+  composer, so a commenter below the box is never tagged
+- Diagnostics now include `nearbyLabels` and each ancestor's `data-testid`/`role`, so a new feed
+  layout can be supported exactly instead of guessed at
+- The DOM smoke test's selector matcher now understands attribute selectors with spaces/flags
+
+### 1.2.2 — More ways to resolve the recipient
+
+- New fallbacks when LinkedIn's markup is unrecognisable: the nearest profile link in the
+  surrounding card, and the `/in/<username>/` page the tab is on (with the profile heading as the
+  name) — connection notes and restyled composers on a profile page now tag the owner
+- Comment and reply sections are excluded from the "nearest link" walk, so a commenter is never
+  mistaken for the post author
+- When no recipient can be resolved, the console log now includes the page URL, composer classes
+  and the first profile links on the page, so a missing tag can be reported precisely
+- The review modal's warning now says how to tag manually: type `@Name` at the start of the box
+
+### 1.2.1 — Tagging reaches every composer
+
+- Recipient detection no longer depends on LinkedIn's class names: the post actor block is
+  matched through several selector families, and the profile link at the top of the post is used
+  when the block was renamed
+- Generic (renamed) composers, connection notes and Catch-up greetings are tagged too, so a
+  restyled comment box can no longer silently produce an untagged reply
+- Names are validated before they become a mention: degree badges are stripped, duplicated
+  screen-reader names are collapsed, and headlines/UI sentences are rejected instead of being
+  turned into `@Add a note to your invitation`
+- The review modal now shows `Tagging @Name`, or warns that no recipient could be read from the
+  page, so the tag is confirmed before inserting
+- Diagnostics logged to the page console (`[Composers] Mention target for …`)
+
+### 1.2.0 — Recipient mentions
+
+- Comments and messages now open with the author's or recipient's `@mention`, so the generated
+  reply tags the person it is written for
+- Mention target is read from the post's actor block or the conversation header, with the profile
+  username taken from the `/in/<username>/` link and the display name as a fallback
+- Mention format setting: display name (`@Priya Sharma`, LinkedIn's own form) or profile username
+  (`@priya-sharma`)
+- Tagging is added deterministically in the service worker, so the model cannot drop, invent or
+  duplicate it; the mention's length is taken out of the character budget
+- `Tag the recipient with @username` toggle
+- New `utils/mentions.ts` module with prompt, smoke and formatting tests
+
 ### 1.1.0 — Multi-provider release
 
 - Eight hosted AI providers plus any custom OpenAI-compatible endpoint
@@ -1717,7 +1832,7 @@ This project is licensed under the MIT License.
 
 ## Statistics
 
-[![Version](https://img.shields.io/badge/version-1.1.0-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
+[![Version](https://img.shields.io/badge/version-1.2.3-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
 [![GitHub issues](https://img.shields.io/github/issues/malikrajat/ai-assistant-reply.svg)](https://github.com/malikrajat/ai-assistant-reply/issues)
 [![GitHub stars](https://img.shields.io/github/stars/malikrajat/ai-assistant-reply.svg?style=social)](https://github.com/malikrajat/ai-assistant-reply/stargazers)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/malikrajat/ai-assistant-reply)

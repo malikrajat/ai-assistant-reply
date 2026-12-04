@@ -164,6 +164,22 @@ export class ReplyModal {
           color: #667eea;
         }
 
+        .mention-note {
+          margin-top: 10px;
+          padding: 8px 10px;
+          border-radius: 6px;
+          background: #eef2ff;
+          color: #3730a3;
+          font-size: 12px;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          line-height: 1.4;
+        }
+
+        .mention-note--missing {
+          background: #fffbeb;
+          color: #92400e;
+        }
+
         .modal-footer {
           display: flex;
           gap: 12px;
@@ -234,6 +250,7 @@ export class ReplyModal {
               <span>Usage: <span class="usage-count">0</span>/<span class="usage-limit">50</span></span>
               <span class="char-counter"><span class="char-count">0</span> chars</span>
             </div>
+            <div class="mention-note hidden" aria-live="polite"></div>
             <div class="error-message hidden"></div>
           </div>
           <div class="modal-footer">
@@ -329,7 +346,14 @@ export class ReplyModal {
     reply: string,
     usageCount: number,
     usageLimit: number = 50,
-    options: { label?: string; charLimit?: number } = {}
+    options: {
+      label?: string;
+      charLimit?: number;
+      /** The @mention that prefixes the reply, when one was added. */
+      mention?: string;
+      /** Tagging was expected but no recipient could be read from the page. */
+      mentionMissing?: boolean;
+    } = {}
   ): void {
     this.charLimit = options.charLimit;
 
@@ -339,6 +363,24 @@ export class ReplyModal {
     ) as HTMLTextAreaElement;
     if (textarea) {
       textarea.value = reply;
+    }
+
+    // Tell the user whether the recipient was tagged before they insert.
+    const mentionNote = this.shadowRoot.querySelector(
+      ".mention-note"
+    ) as HTMLElement | null;
+    if (mentionNote) {
+      if (options.mention) {
+        mentionNote.textContent = `Tagging ${options.mention}`;
+        mentionNote.className = "mention-note";
+      } else if (options.mentionMissing) {
+        mentionNote.textContent =
+          "No recipient could be read from the page, so this text is not tagged. Type @Name at the start of the box above to tag someone.";
+        mentionNote.className = "mention-note mention-note--missing";
+      } else {
+        mentionNote.textContent = "";
+        mentionNote.className = "mention-note hidden";
+      }
     }
 
     // Title reflects the surface (reply, note, draft...)

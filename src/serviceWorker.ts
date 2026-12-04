@@ -6,6 +6,7 @@ import {
 import { getSettings } from "./utils/storage.js";
 import { callLLM, resolveProviderConfig, sanitizePostText } from "./utils/api.js";
 import { getSurfaceLimit } from "./utils/composers.js";
+import { applyMention, formatMention, surfaceSupportsMention } from "./utils/mentions.js";
 import { trackUsage } from "./utils/rateLimit.js";
 import { validatePostText } from "./utils/validation.js";
 
@@ -97,6 +98,7 @@ async function handleGenerateReply(
       surface = "comment",
       mode = "reply",
       recipientName,
+      mention,
       draft,
     } = request.payload;
 
@@ -140,19 +142,40 @@ async function handleGenerateReply(
       throw error;
     }
 
+    // The @mention is added here rather than by the model: it must be exact and
+    // appear exactly once, and the model is told to leave it out. The surface
+    // check keeps notes, greetings and post drafts untagged even when a target
+    // is supplied for them.
+    const mentionText =
+      settings.mentionRecipient !== false &&
+      surfaceSupportsMention(surface) &&
+      mention
+        ? formatMention(mention, settings.mentionStyle)
+        : undefined;
+
     // Call the selected provider
     const charLimit = getSurfaceLimit(surface, settings.maxLength);
+    // The mention is part of the posted text, so it comes out of the budget.
+    const bodyLimit = mentionText
+      ? Math.max(80, charLimit - mentionText.length - 1)
+      : charLimit;
+
     console.log(
-      `[Service Worker] Calling ${provider.label}... (model=${config.model}, surface=${surface}, mode=${mode}, limit=${charLimit})`
+      `[Service Worker] Calling ${provider.label}... (model=${config.model}, surface=${surface}, mode=${mode}, limit=${charLimit}${
+        mentionText ? `, mention=${mentionText}` : ""
+      })`
     );
-    const reply = await callLLM(sanitizedText, settings, {
+    const body = await callLLM(sanitizedText, settings, {
       surface,
       mode,
       authorName,
       recipientName: recipientName?.slice(0, 120),
+      mentionText,
       draft: sanitizedDraft,
-      charLimit,
+      charLimit: bodyLimit,
     });
+
+    const reply = applyMention(body, mentionText);
 
     const duration = Date.now() - startTime;
     console.log(

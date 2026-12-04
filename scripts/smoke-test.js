@@ -42,7 +42,10 @@ function matchCompound(element, compound) {
       const parsed = body.match(
         /^([\w-]+)\s*([*^$]?=)\s*['"]?([^'"\]]*)['"]?\s*(i?)$/
       );
-      if (!parsed) return false;
+      if (!parsed) {
+        // Presence selector such as [aria-label].
+        return element.getAttribute(body.trim()) !== null;
+      }
       const [, attr, op, rawValue, flag] = parsed;
       const actual = element.getAttribute(attr);
       if (actual === null) return false;
@@ -69,9 +72,44 @@ function matchCompound(element, compound) {
   return true;
 }
 
+/**
+ * Splits a selector into compounds without breaking attribute values that
+ * contain spaces (e.g. [aria-label*="post by" i]).
+ */
+function splitCompounds(selector) {
+  const compounds = [];
+  let current = "";
+  let quote = null;
+  let depth = 0;
+
+  for (const char of selector) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "[") depth++;
+    if (char === "]") depth--;
+    if (/\s/.test(char) && depth === 0) {
+      if (current) compounds.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+
+  if (current) compounds.push(current);
+  return compounds;
+}
+
 function matchesSelector(element, selector) {
   return selector.split(",").some((part) => {
-    const compounds = part.trim().split(/\s+/).filter(Boolean);
+    const compounds = splitCompounds(part.trim());
     if (compounds.length === 0) return false;
     if (!matchCompound(element, compounds[compounds.length - 1])) return false;
 
@@ -407,7 +445,7 @@ const REPLY_TEXT =
 const chromeStub = {
   runtime: {
     lastError: undefined,
-    getManifest: () => ({ version: "1.1.0" }),
+    getManifest: () => ({ version: "1.2.3" }),
     sendMessage(message, callback) {
       sentMessages.push(message);
       if (message.type === "GET_SETTINGS") {
@@ -523,6 +561,25 @@ incomingMessage.textContent =
   "Hi! Are you still interested in the platform engineering role we discussed?";
 messageThread.appendChild(incomingMessage);
 
+// The conversation header names the person being replied to and links to their
+// profile: this is where the @mention target comes from.
+const messageHeader = documentStub.createElement("div");
+messageHeader.className = "msg-overlay-bubble-header";
+messageThread.appendChild(messageHeader);
+
+const messageHeaderLink = documentStub.createElement("a");
+messageHeaderLink.className = "msg-thread__link-to-profile";
+messageHeaderLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/in/priya-sharma/"
+);
+messageHeader.appendChild(messageHeaderLink);
+
+const messageHeaderTitle = documentStub.createElement("h2");
+messageHeaderTitle.className = "msg-overlay-bubble-header__title";
+messageHeaderTitle.textContent = "Priya Sharma";
+messageHeaderLink.appendChild(messageHeaderTitle);
+
 const messageForm = documentStub.createElement("div");
 messageForm.className = "msg-form";
 messageThread.appendChild(messageForm);
@@ -542,6 +599,18 @@ inviteModal.className = "artdeco-modal";
 inviteModal.textContent =
   "Add a note to your invitation. Priya Sharma - Engineering Manager at Northwind Labs";
 body.appendChild(inviteModal);
+
+const inviteActorLink = documentStub.createElement("a");
+inviteActorLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/in/priya-sharma/"
+);
+inviteModal.appendChild(inviteActorLink);
+
+const inviteName = documentStub.createElement("span");
+inviteName.className = "send-invite__title";
+inviteName.textContent = "Priya Sharma";
+inviteActorLink.appendChild(inviteName);
 
 const inviteNote = documentStub.createElement("textarea");
 inviteNote.className = "connect-button-send-invite__custom-message";
@@ -596,6 +665,100 @@ const unknownEditor = documentStub.createElement("div");
 unknownEditor.className = "unknown-editor";
 unknownEditor.setAttribute("contenteditable", "true");
 unknownWrapper.appendChild(unknownEditor);
+
+// A composer LinkedIn renamed: classified as generic, but still inside a feed
+// post whose author can be resolved for the @mention.
+const renamedPost = documentStub.createElement("div");
+renamedPost.className = "feed-shared-update-v2";
+body.appendChild(renamedPost);
+
+const renamedPostText = documentStub.createElement("p");
+renamedPostText.textContent =
+  "Our platform team shipped a new billing pipeline this quarter and it cut latency in half.";
+renamedPost.appendChild(renamedPostText);
+
+const renamedActor = documentStub.createElement("div");
+renamedActor.className = "update-components-actor";
+renamedPost.appendChild(renamedActor);
+
+const renamedActorLink = documentStub.createElement("a");
+renamedActorLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/in/arjun-mehta/"
+);
+renamedActor.appendChild(renamedActorLink);
+
+const renamedActorName = documentStub.createElement("span");
+renamedActorName.className = "update-components-actor__name";
+renamedActorName.textContent = "Arjun Mehta";
+renamedActorLink.appendChild(renamedActorName);
+
+const renamedEditor = documentStub.createElement("div");
+renamedEditor.className = "renamed-editor";
+renamedEditor.setAttribute("contenteditable", "true");
+renamedPost.appendChild(renamedEditor);
+
+// A feed card we cannot classify at all, but which links to its author.
+const looseShell = documentStub.createElement("div");
+looseShell.className = "unknown-feed-shell";
+body.appendChild(looseShell);
+
+const looseText = documentStub.createElement("p");
+looseText.textContent =
+  "We just published our annual engineering benchmark report.";
+looseShell.appendChild(looseText);
+
+const looseActor = documentStub.createElement("a");
+looseActor.setAttribute("href", "https://www.linkedin.com/in/meera-iyer/");
+looseShell.appendChild(looseActor);
+
+const looseActorName = documentStub.createElement("span");
+looseActorName.textContent = "Meera Iyer";
+looseActor.appendChild(looseActorName);
+
+const looseEditor = documentStub.createElement("div");
+looseEditor.className = "loose-composer";
+looseEditor.setAttribute("contenteditable", "true");
+looseShell.appendChild(looseEditor);
+
+// A profile page: the owner is the recipient even when no card links to them.
+const profileShell = documentStub.createElement("div");
+profileShell.className = "profile-shell";
+profileShell.textContent = "Kavya Raman - Staff Engineer at Northwind Labs";
+body.appendChild(profileShell);
+
+const profileEditor = documentStub.createElement("div");
+profileEditor.className = "profile-note-editor";
+profileEditor.setAttribute("contenteditable", "true");
+profileShell.appendChild(profileEditor);
+
+const profileHeading = documentStub.createElement("h1");
+profileHeading.className = "text-heading-xlarge";
+profileHeading.textContent = "Kavya Raman";
+body.appendChild(profileHeading);
+
+// The redesigned feed: hashed classes, no recognisable post container and no
+// profile link inside the card - only the post menu's label names the author.
+const labelledShell = documentStub.createElement("div");
+labelledShell.className = "i5rayy i5rg2u i5rh9m";
+body.appendChild(labelledShell);
+
+const labelledText = documentStub.createElement("p");
+labelledText.textContent =
+  "Our annual engineering benchmark report is out, and the latency numbers are worth a look.";
+labelledShell.appendChild(labelledText);
+
+const labelledMenu = documentStub.createElement("button");
+labelledMenu.setAttribute(
+  "aria-label",
+  "Open control menu for post by Ananya Rao"
+);
+labelledShell.appendChild(labelledMenu);
+
+const labelledEditor = documentStub.createElement("div");
+labelledEditor.className = "tiptap ProseMirror";
+labelledEditor.setAttribute("contenteditable", "true");
+labelledShell.appendChild(labelledEditor);
 
 // A composer with nothing readable around it, but with page text selected.
 const bareWrapper = documentStub.createElement("div");
@@ -815,6 +978,19 @@ async function main() {
       )
     );
     check("messaging composer reads the conversation as context", sent);
+
+    const mentionSent = sentMessages.find(
+      (message) =>
+        message.type === "GENERATE_REPLY" &&
+        message.payload?.surface === "message"
+    );
+
+    check(
+      "messaging composer resolves the recipient @mention",
+      mentionSent?.payload?.mention?.username === "priya-sharma" &&
+        mentionSent?.payload?.mention?.name === "Priya Sharma",
+      `(mention: ${JSON.stringify(mentionSent?.payload?.mention)})`
+    );
   }
 
   // The composer must never send our own button label as context.
@@ -855,6 +1031,72 @@ async function main() {
     );
     check("unrecognised composer falls back to nearby card text", sent);
   }
+
+  // A renamed composer inside a post: the surface is generic, but the author is
+  // still resolved so the reply can be tagged.
+  const renamedButton = renamedPost.querySelector(".ai-reply-btn");
+  if (renamedButton) {
+    renamedButton.click();
+    const sent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "generic" &&
+          message.payload?.mention?.username === "arjun-mehta"
+      )
+    );
+    check(
+      "renamed composer inside a post still resolves the author @mention",
+      sent
+    );
+  }
+
+  // A feed card with no recognised container: the author link inside the card
+  // is still used.
+  const looseButton = looseShell.querySelector(".ai-reply-btn");
+  if (looseButton) {
+    looseButton.click();
+    const sent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.mention?.username === "meera-iyer"
+      )
+    );
+    check("author link near an unknown feed layout is used for the @mention", sent);
+  }
+
+  // Redesigned feed: hashed classes, no post container and no profile link in
+  // the card - the post menu's label still names the author.
+  const labelledButton = labelledShell.querySelector(".ai-reply-btn");
+  if (labelledButton) {
+    labelledButton.click();
+    const sent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.mention?.name === "Ananya Rao"
+      )
+    );
+    check("post menu label supplies the author on the redesigned feed", sent);
+  }
+
+  // Profile-page fallback: no post card and no dialog, just /in/<username>.
+  windowStub.location = { href: "https://www.linkedin.com/in/kavya-raman/" };
+  const profileButton = profileShell.querySelector(".ai-reply-btn");
+  if (profileButton) {
+    profileButton.click();
+    const sent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "generic" &&
+          message.payload?.mention?.username === "kavya-raman"
+      )
+    );
+    check("profile page tags its owner when nothing else names them", sent);
+  }
+  windowStub.location = undefined;
 
   // Generic composer with no nearby text: use the page selection.
   documentStub.selectionText =
@@ -919,6 +1161,17 @@ async function main() {
       )
     );
     check("connection-note dialog generates with context", sent);
+
+    const inviteSent = sentMessages.find(
+      (message) =>
+        message.type === "GENERATE_REPLY" && message.payload?.surface === "invite"
+    );
+
+    check(
+      "connection note resolves the invitee @mention",
+      inviteSent?.payload?.mention?.username === "priya-sharma",
+      `(mention: ${JSON.stringify(inviteSent?.payload?.mention)})`
+    );
 
     const inviteModalEl = body.querySelector(".ai-reply-modal-container");
     if (inviteModalEl && inviteModalEl.shadowRoot) {

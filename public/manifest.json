@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LinkedIn AI Reply Assistant",
-  "version": "1.1.0",
+  "version": "1.2.3",
   "description": "AI-powered replies and drafts for LinkedIn. Works with Gemini, OpenAI, Claude, DeepSeek, OpenRouter, OpenCode, many OpenAI-compatible gateways and local Ollama models",
   "icons": {
     "16": "icons/icon16.png",
