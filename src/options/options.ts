@@ -36,6 +36,9 @@ let rateLimitInput: HTMLInputElement;
 let rateLimitValue: HTMLElement;
 let stealthModeCheckbox: HTMLInputElement;
 let floatingButtonCheckbox: HTMLInputElement;
+let mentionRecipientCheckbox: HTMLInputElement;
+let mentionStyleSelect: HTMLSelectElement;
+let mentionStyleGroup: HTMLElement;
 let currentUsageEl: HTMLElement;
 let usageLimitEl: HTMLElement;
 let usageProgressBar: HTMLElement;
@@ -98,6 +101,9 @@ function getDOMElements(): void {
   rateLimitValue = document.getElementById("rateLimitValue") as HTMLElement;
   stealthModeCheckbox = document.getElementById("stealthMode") as HTMLInputElement;
   floatingButtonCheckbox = document.getElementById("floatingButton") as HTMLInputElement;
+  mentionRecipientCheckbox = document.getElementById("mentionRecipient") as HTMLInputElement;
+  mentionStyleSelect = document.getElementById("mentionStyle") as HTMLSelectElement;
+  mentionStyleGroup = document.getElementById("mentionStyleGroup") as HTMLElement;
   currentUsageEl = document.getElementById("currentUsage") as HTMLElement;
   usageLimitEl = document.getElementById("usageLimit") as HTMLElement;
   usageProgressBar = document.getElementById("usageProgressBar") as HTMLElement;
@@ -126,6 +132,9 @@ function setupEventListeners(): void {
   // Max length slider
   maxLengthSlider.addEventListener("input", updateMaxLengthDisplay);
 
+  // Recipient mentions
+  mentionRecipientCheckbox.addEventListener("change", updateMentionStyleVisibility);
+
   // Rate limit input
   rateLimitInput.addEventListener("input", updateRateLimitDisplay);
 
@@ -147,6 +156,8 @@ function setupEventListeners(): void {
     rateLimitInput,
     stealthModeCheckbox,
     floatingButtonCheckbox,
+    mentionRecipientCheckbox,
+    mentionStyleSelect,
   ];
 
   inputs.forEach((input) => {
@@ -197,6 +208,11 @@ async function loadSettingsToUI(): Promise<void> {
 
     // Floating quick button
     floatingButtonCheckbox.checked = settings.floatingButton ?? true;
+
+    // Recipient @mention
+    mentionRecipientCheckbox.checked = settings.mentionRecipient ?? true;
+    mentionStyleSelect.value = settings.mentionStyle ?? "name";
+    updateMentionStyleVisibility();
 
     // Disable save button initially
     saveSettingsBtn.disabled = true;
@@ -266,6 +282,8 @@ async function saveSettingsFromUI(): Promise<void> {
       rateLimit,
       stealthMode: stealthModeCheckbox.checked,
       floatingButton: floatingButtonCheckbox.checked,
+      mentionRecipient: mentionRecipientCheckbox.checked,
+      mentionStyle: mentionStyleSelect.value as UserSettings["mentionStyle"],
     };
 
     // Save to storage
@@ -571,6 +589,15 @@ async function handleFetchModels(): Promise<void> {
  */
 function updateMaxLengthDisplay(): void {
   maxLengthValue.textContent = maxLengthSlider.value;
+}
+
+/**
+ * The mention format only matters while @tagging is enabled.
+ */
+function updateMentionStyleVisibility(): void {
+  const enabled = mentionRecipientCheckbox.checked;
+  mentionStyleSelect.disabled = !enabled;
+  mentionStyleGroup.style.opacity = enabled ? "1" : "0.55";
 }
 
 /**

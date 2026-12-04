@@ -11,6 +11,23 @@ export interface ProviderSettings {
   baseUrl?: string;
 }
 
+/**
+ * How the @mention is written.
+ * "name"     -> "@Priya Sharma", the same text LinkedIn's own mention picker
+ *               inserts (and the form a reader recognises as a tag).
+ * "username" -> "@priya-sharma", the public profile handle from the profile URL.
+ */
+export type MentionStyle = "name" | "username";
+
+/**
+ * The person a generated comment/message is addressed to. `name` is the display
+ * name shown on LinkedIn; `username` is the slug from `/in/<username>/`.
+ */
+export interface MentionTarget {
+  name?: string;
+  username?: string;
+}
+
 // User Settings Interface
 export interface UserSettings {
   provider: LLMProvider;
@@ -22,6 +39,8 @@ export interface UserSettings {
   rateLimit: number;
   stealthMode: boolean; // Enable typing simulation
   floatingButton: boolean; // Show the quick "✨" button next to any text box
+  mentionRecipient: boolean; // Tag the recipient with an @mention in comments and messages
+  mentionStyle: MentionStyle; // "@Name" (LinkedIn's own form) or "@username"
 }
 
 function defaultProviderSettings(): Record<LLMProvider, ProviderSettings> {
@@ -43,7 +62,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   defaultAction: 'insert',
   rateLimit: 50,
   stealthMode: true,
-  floatingButton: true
+  floatingButton: true,
+  mentionRecipient: true,
+  mentionStyle: "name"
 };
 
 /**
@@ -81,6 +102,8 @@ export interface ComposerContext {
   mode: GenerationMode;
   authorName?: string;
   recipientName?: string;
+  /** Who the text is addressed to, when it can be read from the page. */
+  mention?: MentionTarget;
   draft?: string;
   error?: string;
 }
@@ -102,6 +125,8 @@ export interface GenerateReplyRequest {
     surface?: ComposerSurface;
     mode?: GenerationMode;
     recipientName?: string;
+    /** Recipient of the text, used by the service worker to add the @mention. */
+    mention?: MentionTarget;
     draft?: string;
   };
 }

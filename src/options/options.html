@@ -226,6 +226,32 @@
                 generate instantly. Remap it at chrome://extensions/shortcuts
               </p>
             </div>
+
+            <div class="form-group">
+              <label class="checkbox-label">
+                <input type="checkbox" id="mentionRecipient" class="checkbox-input" />
+                <span class="checkbox-text">
+                  <strong>Tag the recipient with @username</strong>
+                  <span class="checkbox-description">
+                    Start generated comments, messages and notes with the person's @mention, so they
+                    are tagged in the text. Post drafts are left as-is. The review dialog shows the
+                    mention, or warns when no recipient could be read from the page.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="form-group" id="mentionStyleGroup">
+              <label for="mentionStyle" class="label">Mention Format</label>
+              <select id="mentionStyle" class="input select-input">
+                <option value="name">Display name - @Priya Sharma</option>
+                <option value="username">Profile username - @priya-sharma</option>
+              </select>
+              <p class="help-text">
+                The display name matches LinkedIn's own mention picker; the profile username is the
+                handle from the profile URL. Both are read from the post or conversation being answered.
+              </p>
+            </div>
           </div>
         </section>
 

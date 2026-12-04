@@ -91,6 +91,22 @@ export function validateSettings(settings: Partial<UserSettings>): void {
   ) {
     throw new Error("Floating button preference must be true or false");
   }
+
+  // Validate recipient mention preferences
+  if (
+    settings.mentionRecipient !== undefined &&
+    typeof settings.mentionRecipient !== "boolean"
+  ) {
+    throw new Error("Mention preference must be true or false");
+  }
+
+  if (
+    settings.mentionStyle !== undefined &&
+    settings.mentionStyle !== "name" &&
+    settings.mentionStyle !== "username"
+  ) {
+    throw new Error('Mention format must be "name" or "username"');
+  }
 }
 
 /**

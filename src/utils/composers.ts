@@ -2,6 +2,7 @@ import {
   ComposerContext,
   ComposerInfo,
   ComposerSurface,
+  MentionTarget,
 } from "../types/index.js";
 import { SELECTORS, extractPostData, findPostText } from "./dom.js";
 import {
@@ -9,6 +10,11 @@ import {
   insertTextIntoFormControl,
 } from "./typing.js";
 import { looksLikeContent, truncate } from "./text.js";
+import {
+  cleanMentionName,
+  surfaceSupportsMention,
+  usernameFromProfileUrl,
+} from "./mentions.js";
 
 /**
  * LinkedIn text boxes we can attach to.
@@ -758,6 +764,489 @@ function extractInviteContext(element: HTMLElement): {
 }
 
 /**
+ * Scraping the person a comment or message is addressed to.
+ *
+ * A mention needs a display name, a username, or both. LinkedIn exposes the
+ * username inside `/in/<username>/` profile links, so the job is to pick the
+ * *right* link: the post author for a comment, the thread header for a message.
+ * The first `/in/` link on the page is usually a tagged person or a suggestion,
+ * not the recipient, which is why the scope is narrowed before reading it.
+ *
+ * LinkedIn renames these classes often, and a composer it renamed is classified
+ * as `generic` instead of `comment`. The resolver therefore does not trust the
+ * surface alone: it looks for a post actor block and, if the class names have
+ * changed, falls back to the profile link at the top of the post. That way a
+ * renamed feed still gets a tagged reply.
+ */
+
+const PROFILE_LINK = "a[href*='/in/']";
+
+/** Regions that never describe the person being replied to. */
+const MENTION_EXCLUDED = [
+  "[class*='global-nav']",
+  "[class*='search']",
+  "[class*='typeahead']",
+  "[class*='onboarding']",
+  ".ai-reply-modal-container",
+];
+
+/** Blocks that wrap the post author's name and photo. */
+const ACTOR_SELECTORS = [
+  ".update-components-actor",
+  ".feed-shared-actor",
+  "[class*='update-components-actor']",
+  "[class*='feed-shared-actor']",
+  ".artdeco-entity-lockup",
+  "[class*='actor__container']",
+  "[class*='actor']",
+].join(", ");
+
+/** Nodes that hold just the author's name, across LinkedIn generations. */
+const AUTHOR_NAME_SELECTORS = [
+  ...SELECTORS.authorName.split(",").map((selector) => selector.trim()),
+  ".update-components-actor__name",
+  ".update-components-actor__title span[aria-hidden='true']",
+  ".feed-shared-actor__name",
+  "[class*='actor__name']",
+  "[class*='actor__title']",
+  "[class*='entity-lockup__title']",
+  ".artdeco-entity-lockup__title",
+]
+  .filter(Boolean)
+  .join(", ");
+
+function readNodeText(node: HTMLElement | null): string {
+  return node ? node.innerText || node.textContent || "" : "";
+}
+
+function isExcludedRegion(node: Element): boolean {
+  return MENTION_EXCLUDED.some((selector) => {
+    try {
+      return node.closest(selector) !== null;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function profileAnchorIn(root: ParentNode | null): HTMLAnchorElement | null {
+  if (!root) return null;
+
+  const anchors = Array.from(
+    root.querySelectorAll<HTMLAnchorElement>(PROFILE_LINK)
+  );
+
+  return anchors.find((anchor) => !isExcludedRegion(anchor)) || null;
+}
+
+/**
+ * The profile the tab is showing, when it is a `/in/<username>` page. This is a
+ * last resort for connection notes and restyled composers: on a profile page the
+ * owner is the person being written to even if the dialog exposes no link.
+ */
+function pageProfileTarget(): MentionTarget | undefined {
+  let href = "";
+  try {
+    href = window.location?.href || "";
+  } catch {
+    return undefined;
+  }
+
+  const username = usernameFromProfileUrl(href);
+  if (!username) return undefined;
+
+  const heading = document.querySelector<HTMLElement>(
+    ".pv-text-details__left-panel h1, h1.text-heading-xlarge, .text-heading-xlarge, main h1"
+  );
+
+  const name =
+    cleanMentionName(readNodeText(heading)) ||
+    cleanMentionName((document.title || "").split("|")[0]);
+
+  return { name, username };
+}
+
+/**
+ * LinkedIn labels a post's control menu with its author ("Open control menu for
+ * post by Priya Sharma") and profile links with "View Priya Sharma's profile".
+ * Those labels survive CSS-module redesigns, which hashed class names do not, so
+ * they are the most reliable author signal on the current feed.
+ */
+const AUTHOR_LABEL_SELECTOR =
+  '[aria-label*="post by" i], [aria-label*="profile" i]';
+
+const AUTHOR_LABEL_PATTERNS = [
+  /\bpost by ([^,·|]+?)(?:\s*[·|]|$)/i,
+  /\b(?:view|open|see) ([^']+)'s profile/i,
+  /\bprofile of ([^,·|]+?)(?:\s*[·|]|$)/i,
+  /\bprofile photo of ([^,·|]+?)(?:\s*[·|]|$)/i,
+  /^([^']+)'s profile$/i,
+];
+
+function authorFromLabels(element: HTMLElement): MentionTarget | undefined {
+  let node = element.parentElement;
+
+  for (let level = 0; level < 14 && node && node !== document.body; level++) {
+    const labelled = Array.from(
+      node.querySelectorAll<HTMLElement>(AUTHOR_LABEL_SELECTOR)
+    ).slice(0, 60);
+
+    for (const candidate of labelled) {
+      const label = candidate.getAttribute("aria-label") || "";
+
+      for (const pattern of AUTHOR_LABEL_PATTERNS) {
+        const name = cleanMentionName(pattern.exec(label)?.[1]);
+        if (name) return { name };
+      }
+    }
+
+    node = node.parentElement;
+  }
+
+  return undefined;
+}
+
+/**
+ * The nearest ancestor that links to a profile, for feed layouts whose class
+ * names we cannot recognise at all. Comment and reply sections are skipped so a
+ * commenter's link is never mistaken for the author.
+ */
+function nearestProfileTarget(element: HTMLElement): MentionTarget | undefined {
+  let node = element.parentElement;
+
+  for (let level = 0; level < 14 && node && node !== document.body; level++) {
+    const anchors = Array.from(
+      node.querySelectorAll<HTMLAnchorElement>(PROFILE_LINK)
+    ).filter(
+      (anchor) =>
+        !isExcludedRegion(anchor) &&
+        !anchor.closest("[class*='comment'], [class*='reply']") &&
+        isBeforeComposer(anchor, element)
+    );
+
+    for (const anchor of anchors) {
+      const target = targetFrom(nameFromAnchor(anchor), anchor);
+      if (target) return target;
+    }
+
+    node = node.parentElement;
+  }
+
+  return undefined;
+}
+
+/**
+ * True when the link sits above the composer in the document, the way a post's
+ * author header does. Commenter links below the box are not the person you are
+ * replying to.
+ */
+function isBeforeComposer(
+  anchor: HTMLElement,
+  composer: HTMLElement
+): boolean {
+  try {
+    if (typeof Node === "undefined") return true;
+    return Boolean(
+      composer.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_PRECEDING
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The name shown by a profile link. LinkedIn sometimes puts the name in the
+ * link text, sometimes only in the photo's alt attribute.
+ */
+function nameFromAnchor(anchor: HTMLAnchorElement | null): string | undefined {
+  if (!anchor) return undefined;
+
+  const imageAlt = anchor
+    .querySelector<HTMLImageElement>("img[alt]")
+    ?.getAttribute("alt");
+
+  return (
+    cleanMentionName(readNodeText(anchor)) ||
+    cleanMentionName(imageAlt) ||
+    cleanMentionName(anchor.getAttribute("aria-label")) ||
+    cleanMentionName(anchor.getAttribute("title"))
+  );
+}
+
+/** First plausible display name found inside a block. */
+function nameIn(scope: ParentNode | null): string | undefined {
+  if (!scope) return undefined;
+
+  const nodes = Array.from(
+    scope.querySelectorAll<HTMLElement>(AUTHOR_NAME_SELECTORS)
+  );
+
+  for (const node of nodes) {
+    const name = cleanMentionName(readNodeText(node));
+    if (name) return name;
+  }
+
+  return undefined;
+}
+
+function targetFrom(
+  name: string | undefined,
+  anchor: HTMLAnchorElement | null
+): MentionTarget | undefined {
+  const username = usernameFromProfileUrl(anchor?.getAttribute("href"));
+  if (!name && !username) return undefined;
+  return { name: name || nameFromAnchor(anchor), username };
+}
+
+/** The author of the post a comment is being written on. */
+function postMentionTarget(element: HTMLElement): MentionTarget | undefined {
+  const post = element.closest<HTMLElement>(SELECTORS.postContainer);
+  if (!post) return undefined;
+
+  const actor = post.querySelector<HTMLElement>(ACTOR_SELECTORS);
+  if (actor) {
+    const nameNode = actor.querySelector<HTMLElement>(AUTHOR_NAME_SELECTORS);
+    const anchor =
+      nameNode?.closest<HTMLAnchorElement>(PROFILE_LINK) ||
+      profileAnchorIn(actor);
+
+    const target = targetFrom(
+      cleanMentionName(readNodeText(nameNode)) || nameIn(actor),
+      anchor
+    );
+    if (target) return target;
+  }
+
+  // Class names changed beyond recognition: the first profile link inside the
+  // post (outside comments) is the author far more often than not.
+  const anchors = Array.from(
+    post.querySelectorAll<HTMLAnchorElement>(PROFILE_LINK)
+  ).filter(
+    (anchor) =>
+      !isExcludedRegion(anchor) &&
+      !anchor.closest("[class*='comment'], [class*='reply']")
+  );
+
+  for (const anchor of anchors) {
+    const target = targetFrom(nameFromAnchor(anchor), anchor);
+    if (target) return target;
+  }
+
+  return undefined;
+}
+
+/** The person at the other end of the open conversation. */
+function messageMentionTarget(element: HTMLElement): MentionTarget | undefined {
+  const thread =
+    element.closest<HTMLElement>(
+      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-conversation'], [class*='msg-s-message-list']"
+    ) || element.closest<HTMLElement>("[class*='msg-form']")?.parentElement;
+
+  if (!thread) return undefined;
+
+  // The header names the recipient; the message list is full of senders.
+  const header =
+    thread.querySelector<HTMLElement>(
+      "[class*='msg-overlay-bubble-header'], [class*='msg-thread__link-to-profile'], [class*='msg-entity-lockup'], [class*='msg-conversations-container__title']"
+    ) || thread;
+
+  const nameNode = header.querySelector<HTMLElement>(
+    "[class*='msg-overlay-bubble-header__title'], .msg-entity-lockup__entity-title, .artdeco-entity-lockup__title, [class*='msg-thread__link-to-profile'] h2, h2, h3"
+  );
+
+  const anchor =
+    nameNode?.closest<HTMLAnchorElement>(PROFILE_LINK) ||
+    profileAnchorIn(header);
+
+  return targetFrom(
+    cleanMentionName(readNodeText(nameNode)) || nameIn(header),
+    anchor
+  );
+}
+
+/** The person named in a connection-note or greeting dialog. */
+function dialogMentionTarget(element: HTMLElement): MentionTarget | undefined {
+  const dialog =
+    element.closest<HTMLElement>(".artdeco-modal, [role='dialog']") ||
+    element.closest<HTMLElement>("form");
+  if (!dialog) return undefined;
+
+  const nameNode = dialog.querySelector<HTMLElement>(
+    ".send-invite__title, [class*='send-invite__title'], .pv-text-details__left-panel h1, .artdeco-modal__header h2, .artdeco-modal__header h3"
+  );
+
+  const anchor =
+    nameNode?.closest<HTMLAnchorElement>(PROFILE_LINK) ||
+    profileAnchorIn(dialog);
+
+  return targetFrom(
+    cleanMentionName(readNodeText(nameNode)) || nameIn(dialog),
+    anchor
+  );
+}
+
+/**
+ * What the scraper saw. Logged when no recipient could be resolved, so a
+ * missing tag can be reported without opening DevTools on the element.
+ */
+function mentionDiagnostics(element: HTMLElement): Record<string, unknown> {
+  try {
+    const profileLinks = Array.from(
+      document.querySelectorAll<HTMLAnchorElement>(PROFILE_LINK)
+    );
+
+    // The composer's own ancestry: the fastest way to see which container
+    // LinkedIn actually rendered when none of our selectors match.
+    const ancestors: string[] = [];
+    let node: HTMLElement | null = element;
+    for (let level = 0; level < 8 && node; level++) {
+      const classes = (node.getAttribute("class") || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(".");
+      const testId = node.getAttribute("data-testid");
+      const role = node.getAttribute("role");
+      const attributes = [
+        testId ? `data-testid=${testId}` : "",
+        role ? `role=${role}` : "",
+      ]
+        .filter(Boolean)
+        .join(",");
+
+      ancestors.push(
+        `${node.tagName.toLowerCase()}${classes ? `.${classes}` : ""}${
+          attributes ? `[${attributes}]` : ""
+        }`
+      );
+      node = node.parentElement;
+    }
+
+    // Accessible labels near the composer, so a failed lookup shows whether the
+    // author was named at all (e.g. "Open control menu for post by …").
+    const nearbyLabels: string[] = [];
+    let labelledNode: HTMLElement | null = element.parentElement;
+    for (let level = 0; level < 8 && labelledNode; level++) {
+      for (const labelled of Array.from(
+        labelledNode.querySelectorAll<HTMLElement>("[aria-label]")
+      ).slice(0, 80)) {
+        const label = labelled.getAttribute("aria-label") || "";
+        if (label && !nearbyLabels.includes(label)) nearbyLabels.push(label);
+        if (nearbyLabels.length >= 12) break;
+      }
+      if (nearbyLabels.length >= 12) break;
+      labelledNode = labelledNode.parentElement;
+    }
+
+    return {
+      page: window.location?.href || "",
+      title: document.title,
+      composerClasses: element.getAttribute("class") || "",
+      inPost: Boolean(element.closest(SELECTORS.postContainer)),
+      inMessageThread: Boolean(element.closest("[class*='msg-']")),
+      inDialog: Boolean(element.closest(".artdeco-modal, [role='dialog']")),
+      profileLinks: profileLinks.length,
+      ancestors,
+      nearbyLabels,
+      // The links we could have used, in page order - enough to see whether the
+      // page exposes the person at all, or the name was rejected as a headline.
+      firstProfileLinks: profileLinks.slice(0, 5).map(
+        (anchor) =>
+          `${(anchor.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40)} -> ${
+            anchor.getAttribute("href") || ""
+          }`
+      ),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Logs what the scraper saw, so a missing tag is diagnosable from the console. */
+function reportMention(
+  target: MentionTarget | undefined,
+  surface: ComposerSurface,
+  element: HTMLElement
+): MentionTarget | undefined {
+  if (target) {
+    console.log(
+      `[Composers] Mention target for ${surface}: ${target.name || "(no name)"}${
+        target.username ? ` (/${target.username})` : ""
+      }`
+    );
+  } else {
+    console.log(
+      `[Composers] No mention target found for this ${surface} composer: ${JSON.stringify(
+        mentionDiagnostics(element)
+      )}`
+    );
+  }
+
+  return target;
+}
+
+/**
+ * Resolves the person to tag for a composer, or undefined when the surface does
+ * not support mentions or the page does not name the recipient clearly enough.
+ */
+export function findMentionTarget(
+  element: HTMLElement,
+  surface: ComposerSurface
+): MentionTarget | undefined {
+  if (!surfaceSupportsMention(surface)) return undefined;
+
+  try {
+    if (surface === "invite" || surface === "greeting") {
+      const fromDialog = dialogMentionTarget(element);
+      if (fromDialog) return reportMention(fromDialog, surface, element);
+
+      const fromPage = pageProfileTarget();
+      if (fromPage) return reportMention(fromPage, surface, element);
+
+      return reportMention(undefined, surface, element);
+    }
+
+    // Works for a message today and still works if LinkedIn renames the
+    // composer and it is classified as a comment or generic box.
+    const fromThread = messageMentionTarget(element);
+    if (fromThread) return reportMention(fromThread, surface, element);
+
+    const fromPost = postMentionTarget(element);
+    if (fromPost) return reportMention(fromPost, surface, element);
+
+    // A connection-note or greeting dialog that LinkedIn restyled enough to be
+    // classified as generic still names the person in its header.
+    if (surface === "generic") {
+      const fromDialog = dialogMentionTarget(element);
+      if (fromDialog) return reportMention(fromDialog, surface, element);
+    }
+
+    // Accessible labels ("post by …", "View …'s profile") survive redesigns and
+    // are the strongest author signal on the hashed-class feed.
+    const fromLabels = authorFromLabels(element);
+    if (fromLabels) return reportMention(fromLabels, surface, element);
+
+    // Feed layouts whose class names we cannot recognise: the nearest ancestor
+    // that links to a profile is usually the author. Message threads are
+    // excluded here - their link list is full of senders.
+    if (surface !== "message") {
+      const fromNearest = nearestProfileTarget(element);
+      if (fromNearest) return reportMention(fromNearest, surface, element);
+    }
+
+    if (surface !== "message") {
+      const fromPage = pageProfileTarget();
+      if (fromPage) return reportMention(fromPage, surface, element);
+    }
+
+    return reportMention(undefined, surface, element);
+  } catch (error) {
+    console.warn("[Composers] Could not resolve the mention target:", error);
+    return undefined;
+  }
+}
+
+/**
  * Gathers the context needed to generate a good reply for a composer.
  */
 export function getComposerContext(composer: ComposerInfo): ComposerContext {
@@ -781,6 +1270,9 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
       surface,
       mode: "compose",
       recipientName,
+      mention:
+        findMentionTarget(element, surface) ||
+        (recipientName ? { name: recipientName } : undefined),
       draft: draft || undefined,
     };
   }
@@ -803,6 +1295,11 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
       surface,
       mode: contextText || draft ? "reply" : "compose",
       recipientName,
+      // The header name still gives us a usable mention when the profile link
+      // that carries the username is missing.
+      mention:
+        findMentionTarget(element, surface) ||
+        (recipientName ? { name: recipientName } : undefined),
       draft: draft || undefined,
     };
   }
@@ -834,6 +1331,9 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
       contextText: fallback,
       surface,
       mode: "compose",
+      // A birthday/anniversary card names the person, so tag them when the
+      // dialog exposes a profile link.
+      mention: findMentionTarget(element, surface),
       draft: draft || undefined,
       error: fallback
         ? undefined
@@ -877,6 +1377,11 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
       surface,
       mode: "reply",
       authorName: postData.authorName ? cleanText(postData.authorName, 120) : undefined,
+      // The author is the person a comment is addressed to; fall back to the
+      // scraped display name when the profile URL is not in the actor block.
+      mention:
+        findMentionTarget(element, surface) ||
+        (postData.authorName ? { name: postData.authorName } : undefined),
       draft: draft || undefined,
       error: contextText
         ? undefined
@@ -899,6 +1404,9 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
     contextText,
     surface: "generic",
     mode: draft ? "compose" : "reply",
+    // A generic box is often a comment composer LinkedIn renamed. If the post
+    // author can be read, tag them.
+    mention: findMentionTarget(element, "generic"),
     draft: draft || undefined,
     error: contextText
       ? undefined
