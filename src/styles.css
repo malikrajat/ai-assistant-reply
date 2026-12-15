@@ -116,6 +116,23 @@
   background: linear-gradient(135deg, #48bb78 0%, #38a169 100%);
 }
 
+/* Catch-up card "Comment on post" link */
+.ai-reply-catchup-link {
+  display: inline-flex;
+  align-items: center;
+  margin: 4px 8px;
+  color: #0a66c2;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ai-reply-catchup-link:hover {
+  text-decoration: underline;
+}
+
 /* Toast Notification Animations */
 @keyframes slideInRight {
   from {

@@ -180,12 +180,42 @@ export class ReplyModal {
           color: #92400e;
         }
 
+        .send-note {
+          margin-top: 10px;
+          padding: 8px 10px;
+          border-radius: 6px;
+          background: #f0fdf4;
+          color: #166534;
+          font-size: 12px;
+          line-height: 1.4;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        .send-note--warning {
+          background: #fffbeb;
+          color: #92400e;
+        }
+
+        .post-link {
+          display: inline-block;
+          margin-top: 10px;
+          color: #4f46e5;
+          font-size: 12px;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          text-decoration: none;
+        }
+
+        .post-link:hover {
+          text-decoration: underline;
+        }
+
         .modal-footer {
           display: flex;
           gap: 12px;
           padding: 20px 24px;
           border-top: 1px solid #e5e7eb;
           justify-content: flex-end;
+          flex-wrap: wrap;
         }
 
         .btn {
@@ -251,6 +281,8 @@ export class ReplyModal {
               <span class="char-counter"><span class="char-count">0</span> chars</span>
             </div>
             <div class="mention-note hidden" aria-live="polite"></div>
+            <div class="send-note hidden" aria-live="polite"></div>
+            <a class="post-link hidden" target="_blank" rel="noopener noreferrer"></a>
             <div class="error-message hidden"></div>
           </div>
           <div class="modal-footer">
@@ -269,21 +301,24 @@ export class ReplyModal {
   private setupEventListeners(): void {
     // Close button
     const closeBtn = this.shadowRoot.querySelector('[data-action="close"]');
-    closeBtn?.addEventListener("click", () => this.hide());
+    closeBtn?.addEventListener("click", () => this.requestClose());
 
     // Backdrop click to close
     const backdrop = this.shadowRoot.querySelector(".modal-backdrop");
     backdrop?.addEventListener("click", (e) => {
       if (e.target === backdrop) {
-        this.hide();
+        this.requestClose();
       }
     });
 
-    // Action buttons (copy, insert)
+    // Action buttons (copy, insert, approve & send)
     const actionButtons = this.shadowRoot.querySelectorAll("[data-action]");
     actionButtons.forEach((btn) => {
       btn.addEventListener("click", (e) => {
-        const action = (e.target as HTMLElement).getAttribute("data-action");
+        const target = e.target as HTMLElement;
+        const action =
+          target.getAttribute("data-action") ||
+          target.closest?.("[data-action]")?.getAttribute("data-action");
         if (action && action !== "close" && this.actionCallback) {
           const textarea = this.shadowRoot.querySelector(
             ".reply-text"
@@ -335,7 +370,7 @@ export class ReplyModal {
    */
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key === "Escape") {
-      this.hide();
+      this.requestClose();
     }
   };
 
@@ -353,6 +388,10 @@ export class ReplyModal {
       mention?: string;
       /** Tagging was expected but no recipient could be read from the page. */
       mentionMissing?: boolean;
+      /** Link to the underlying post, when the card has one. */
+      postUrl?: string;
+      /** Short explanation shown above the action buttons. */
+      note?: string;
     } = {}
   ): void {
     this.charLimit = options.charLimit;
@@ -383,12 +422,51 @@ export class ReplyModal {
       }
     }
 
+    // The primary action is always Insert. The user reviews the text in the
+    // message box and presses LinkedIn's own Send/Post button themselves.
+    const insertButton = this.shadowRoot.querySelector(
+      '[data-action="insert"]'
+    ) as HTMLButtonElement | null;
+    if (insertButton) {
+      insertButton.textContent = "Insert";
+    }
+
+    const sendNote = this.shadowRoot.querySelector(
+      ".send-note"
+    ) as HTMLElement | null;
+    if (sendNote) {
+      if (options.note) {
+        sendNote.textContent = options.note;
+        sendNote.className = /unavailable|error|failed|could not/i.test(
+          options.note
+        )
+          ? "send-note send-note--warning"
+          : "send-note";
+      } else {
+        sendNote.textContent = "";
+        sendNote.className = "send-note hidden";
+      }
+    }
+
+    const postLink = this.shadowRoot.querySelector(
+      ".post-link"
+    ) as HTMLAnchorElement | null;
+    if (postLink) {
+      if (options.postUrl) {
+        postLink.href = options.postUrl;
+        postLink.textContent = "Open their post to leave a comment →";
+        postLink.classList.remove("hidden");
+      } else {
+        postLink.removeAttribute("href");
+        postLink.classList.add("hidden");
+      }
+    }
+
     // Title reflects the surface (reply, note, draft...)
     const titleEl = this.shadowRoot.querySelector(".modal-title");
     if (titleEl) {
-      titleEl.textContent = options.label
-        ? `${options.label} - review & edit`
-        : "AI Generated Reply";
+      const base = options.label || "AI Generated Reply";
+      titleEl.textContent = `${base} - review & edit`;
     }
 
     // Set usage count
@@ -413,6 +491,13 @@ export class ReplyModal {
       textarea?.focus();
       textarea?.select();
     }, 100);
+  }
+
+  /**
+   * Handles a user-initiated close (X, backdrop, Escape).
+   */
+  private requestClose(): void {
+    this.hide();
   }
 
   /**

@@ -27,9 +27,18 @@ import {
 const EDITABLE_SELECTOR = [
   "div[contenteditable='true']",
   "div[contenteditable='']",
+  "div[contenteditable='plaintext-only']",
   "[role='textbox'][contenteditable='true']",
+  "[role='textbox'][contenteditable='']",
+  "[role='textbox'][contenteditable='plaintext-only']",
   "textarea",
 ].join(",");
+
+/** Contenteditable values browsers use for a real editor. */
+export function isEditableAttribute(element: HTMLElement): boolean {
+  const value = element.getAttribute("contenteditable");
+  return value === "" || value === "true" || value === "plaintext-only";
+}
 
 /** Selectors that identify a surface, most specific first. */
 export const SURFACE_SELECTORS: Record<
@@ -290,7 +299,7 @@ function isEligibleEditable(
     if (element.disabled || element.readOnly) return false;
   } else if (
     !(element instanceof HTMLInputElement) &&
-    element.getAttribute("contenteditable") !== "true"
+    !isEditableAttribute(element)
   ) {
     return false;
   }
@@ -567,6 +576,137 @@ export function commentContainerFor(trigger: HTMLElement): HTMLElement {
 }
 
 /**
+ * A deliberately broad finder for the open message composer.
+ *
+ * Messaging has changed class names more than once, and the generic scanner
+ * depends on LinkedIn exposing a recognisable surface. This finder looks for
+ * the editor by role, placeholder and the message containers themselves, so
+ * the chat-window button and unread auto-draft keep working when the surface
+ * classifier does not recognise the new layout.
+ */
+const MESSAGE_COMPOSER_SELECTOR = [
+  ".msg-form__contenteditable",
+  "[class*='msg-form'] [contenteditable]",
+  "[class*='msg-form'] textarea",
+  ".msg-thread [contenteditable]",
+  ".msg-thread textarea",
+  "[class*='msg-s-message-list'] [contenteditable]",
+  "[class*='msg-overlay-conversation-bubble'] [contenteditable]",
+  "[class*='msg-overlay-conversation-bubble'] textarea",
+  "[contenteditable][aria-label*='message' i]",
+  "[contenteditable][data-placeholder*='message' i]",
+  "[contenteditable][placeholder*='message' i]",
+  "textarea[aria-label*='message' i]",
+  "textarea[placeholder*='message' i]",
+].join(", ");
+
+function isVisibleEditable(element: HTMLElement): boolean {
+  if (element.closest(".ai-reply-modal-container")) return false;
+  if (element instanceof HTMLInputElement) return false;
+  if (element instanceof HTMLTextAreaElement) {
+    if (element.disabled || element.readOnly) return false;
+  } else if (!isEditableAttribute(element)) {
+    return false;
+  }
+
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 && rect.height <= 0) return false;
+
+  const hint = `${element.getAttribute("aria-label") || ""} ${
+    element.getAttribute("placeholder") || element.getAttribute("data-placeholder") || ""
+  }`.toLowerCase();
+
+  return !/search|filter|type to|find /.test(hint);
+}
+
+/**
+ * Last-resort composer finder for a restyled chat window: locate a visible
+ * Send button and walk up to the form that contains the editor.
+ */
+function findComposerNearSendButton(): HTMLElement | null {
+  const buttons = Array.from(
+    document.querySelectorAll<HTMLElement>("button, [role='button']")
+  ).filter((button) => {
+    if (button.closest(".ai-reply-modal-container")) return false;
+    const rect = button.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return false;
+    const label = (
+      button.getAttribute("aria-label") ||
+      button.textContent ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    return /^send(?:\s+message)?$/i.test(label);
+  });
+
+  for (const send of [...buttons].reverse()) {
+    let scope = send.parentElement;
+    for (let level = 0; level < 6 && scope && scope !== document.body; level++) {
+      const editable = Array.from(
+        scope.querySelectorAll<HTMLElement>("[contenteditable], textarea")
+      ).find(
+        (candidate) =>
+          !candidate.contains(send) && isVisibleEditable(candidate)
+      );
+      if (editable) return editable;
+      scope = scope.parentElement;
+    }
+  }
+
+  return null;
+}
+
+export function findMessageComposer(): ComposerInfo | null {
+  const candidates: HTMLElement[] = [];
+
+  for (const node of Array.from(
+    document.querySelectorAll<HTMLElement>(MESSAGE_COMPOSER_SELECTOR)
+  )) {
+    if (isVisibleEditable(node)) candidates.push(node);
+  }
+
+  // If class names or placeholders changed completely, the Send button still
+  // identifies the chat form. Walk up from it to the editor.
+  const nearSend = findComposerNearSendButton();
+  if (nearSend && !candidates.includes(nearSend)) {
+    candidates.push(nearSend);
+  }
+
+  if (candidates.length === 0) return null;
+
+  // Prefer the editor next to the Send button, then an open thread/overlay,
+  // then the innermost editor.
+  const ranked = candidates
+    .map((element) => {
+      const pane = element.closest<HTMLElement>(
+        ".msg-thread, [class*='msg-thread'], [class*='msg-overlay-conversation-bubble'], [class*='msg-s-message-list'], [class*='message-thread']"
+      );
+      const nested = element.querySelector(
+        "[contenteditable], textarea"
+      );
+      const score = (pane ? 2 : 0) + (nested ? 0 : 1);
+      return { element, score };
+    })
+    .sort((a, b) => a.score - b.score);
+
+  const element = ranked[ranked.length - 1].element;
+  const container =
+    element.closest<HTMLElement>(
+      "[class*='msg-form'], .msg-overlay-conversation-bubble"
+    ) ||
+    element.parentElement ||
+    element;
+
+  return {
+    element,
+    container,
+    surface: "message",
+    label: "AI Reply",
+  };
+}
+
+/**
  * Finds the editor inside a comment container, if it is already open.
  */
 export function findComposerInContainer(
@@ -656,28 +796,66 @@ function extractMessageThread(element: HTMLElement): {
   contextText: string;
   recipientName?: string;
 } {
-  const root =
+  let root =
     element.closest<HTMLElement>(
-      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-conversations-container__convo-item'], [class*='msg-conversation'], [class*='msg-s-message-list']"
+      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='msg-conversations-container__convo-item'], [class*='msg-conversation'], [class*='msg-s-message-list'], [class*='message-thread']"
     ) ||
     element.closest<HTMLElement>("[class*='msg-form']")?.parentElement ||
     element.parentElement;
 
   if (!root) return { contextText: "" };
 
-  // LinkedIn has used a few different body classes for messages over time.
-  const bodies = Array.from(
+  // A completely restyled chat form may sit in a wrapper with no message
+  // classes. Climb a few levels until a block with message-like children is
+  // found, so the reply is still grounded in the conversation.
+  if ((root.textContent || "").trim().length < 40) {
+    let node = root.parentElement;
+    for (let level = 0; level < 5 && node && node !== document.body; level++) {
+      const messageLike = node.querySelectorAll(
+        "[class*='message'], [class*='event-listitem'], [class*='bubble'], [class*='thread']"
+      ).length;
+
+      if (messageLike > 0) {
+        root = node;
+        break;
+      }
+
+      node = node.parentElement;
+    }
+  }
+
+  // LinkedIn has used several body classes for messages over time.
+  const nodes = Array.from(
     root.querySelectorAll<HTMLElement>(
       [
         ".msg-s-event-listitem__body",
         "[class*='msg-s-event-listitem__body']",
         "[class*='event-listitem__body']",
-        ".msg-s-message-list__event .msg-s-event-listitem",
-        "[class*='msg-s-event-listitem'] [class*='message-bubble']",
+        "[class*='message-bubble']",
+        "[class*='message-body']",
+        "[class*='chat-bubble']",
+        "[class*='chat-message']",
+        "[class*='conversation-bubble']",
         "[class*='msg-s-message-group__message']",
+        "[class*='event-listitem'] p",
+        "[class*='message-list'] p",
+        "[data-testid*='message']",
       ].join(", ")
     )
-  )
+  );
+
+  const nodeSet = new Set(nodes);
+  const bodies = nodes
+    // Never read the composer or anything that contains it.
+    .filter((node) => !node.contains(element))
+    .filter((node) => !node.closest("[class*='msg-form']"))
+    // Prefer the innermost body so a wrapper and its child are not counted twice.
+    .filter(
+      (node) =>
+        !Array.from(nodeSet).some(
+          (other) => other !== node && node.contains(other)
+        )
+    )
     .map((node) => cleanText(getEditableText(node), 800))
     .filter((text) => text.length > 0);
 
@@ -692,14 +870,73 @@ function extractMessageThread(element: HTMLElement): {
     "[class*='msg-overlay-bubble-header'] h2",
     "[class*='msg-conversations-container__title']",
     "[class*='msg-thread__link-to-profile']",
+    "[class*='participant-names']",
+    "[class*='participant'] [class*='name']",
+    "[class*='msg-conversation-listitem'] h2",
+    "[class*='msg-conversation-listitem'] h3",
+    "[class*='convo-item'] h2",
+    "[class*='convo-item'] h3",
+    "[class*='entity-lockup__title']",
   ];
   let recipientName: string | undefined;
   for (const selector of nameSelectors) {
     const node = root.querySelector<HTMLElement>(selector);
-    const name = cleanText(node ? getEditableText(node) : "", 80);
+    const name = cleanMentionName(
+      cleanText(node ? getEditableText(node) : "", 120)
+    );
     if (name) {
       recipientName = name;
       break;
+    }
+  }
+
+  // The header may be rendered outside the thread block. The first profile
+  // link in the thread is still the person being answered.
+  if (!recipientName) {
+    const anchor = root.querySelector<HTMLAnchorElement>("a[href*='/in/']");
+    recipientName = cleanMentionName(
+      cleanText(
+        anchor?.textContent ||
+          anchor?.querySelector("img")?.getAttribute("alt") ||
+          "",
+        120
+      )
+    );
+  }
+
+  // A restyled layout may expose the name only in the active conversation row.
+  if (!recipientName) {
+    const activeItem = document.querySelector<HTMLElement>(
+      "[class*='convo-item-link--active'], [class*='convo-item'][class*='active'], [class*='conversation-card'][class*='active'], [aria-current='true']"
+    );
+
+    if (
+      activeItem &&
+      activeItem.closest("[class*='msg-'], [class*='conversation']")
+    ) {
+      const nameNode = activeItem.querySelector<HTMLElement>(
+        "[class*='participant-names'], [class*='title'], [class*='name'], h2, h3"
+      );
+      const raw = cleanMentionName(
+        cleanText(getEditableText(nameNode || activeItem), 140)
+      );
+      recipientName = raw ? raw.split(/\s+\d{1,2}:\d{2}/)[0].trim() : undefined;
+    }
+  }
+
+  // Last resort: some layouts put the conversation partner in the tab title.
+  if (!recipientName) {
+    const title = (document.title || "")
+      .split("|")[0]
+      .replace(/^\(\d+\)\s*/, "")
+      .trim();
+
+    if (
+      title &&
+      title.length <= 80 &&
+      !/messaging|linkedin|feed|notifications|jobs|network/i.test(title)
+    ) {
+      recipientName = cleanMentionName(title);
     }
   }
 
@@ -1037,10 +1274,23 @@ function postMentionTarget(element: HTMLElement): MentionTarget | undefined {
 
 /** The person at the other end of the open conversation. */
 function messageMentionTarget(element: HTMLElement): MentionTarget | undefined {
-  const thread =
+  let thread =
     element.closest<HTMLElement>(
-      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-conversation'], [class*='msg-s-message-list']"
+      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='msg-conversation'], [class*='msg-s-message-list'], [class*='message-thread']"
     ) || element.closest<HTMLElement>("[class*='msg-form']")?.parentElement;
+
+  // A restyled chat may have no msg-* classes at all. Walk up to the nearest
+  // block that links to a profile so the sender can still be tagged.
+  if (!thread) {
+    let node = element.parentElement;
+    for (let level = 0; level < 6 && node && node !== document.body; level++) {
+      if (node.querySelector("a[href*='/in/']")) {
+        thread = node;
+        break;
+      }
+      node = node.parentElement;
+    }
+  }
 
   if (!thread) return undefined;
 
@@ -1326,14 +1576,23 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
       ) || container;
     const contextText = cleanText(getEditableText(scope), 600) || draft;
     const fallback = contextText || getSelectionText(600);
+    const mention =
+      findMentionTarget(element, surface) ||
+      (element.closest("[class*='msg-']")
+        ? findMentionTarget(element, "message")
+        : undefined);
+    const recipientName =
+      mention?.name || extractMessageThread(element).recipientName;
 
     return {
       contextText: fallback,
       surface,
       mode: "compose",
-      // A birthday/anniversary card names the person, so tag them when the
-      // dialog exposes a profile link.
-      mention: findMentionTarget(element, surface),
+      // Greetings address the person by name in the sentence, not with an
+      // @mention, so the name is carried separately to the service worker.
+      authorName: recipientName,
+      recipientName,
+      mention,
       draft: draft || undefined,
       error: fallback
         ? undefined

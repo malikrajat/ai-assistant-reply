@@ -151,6 +151,14 @@ class FakeClassList {
     names.forEach((name) => set.delete(name));
     this.element.className = [...set].join(" ");
   }
+  toggle(name, force) {
+    const set = this.set;
+    const shouldAdd = force === undefined ? !set.has(name) : Boolean(force);
+    if (shouldAdd) set.add(name);
+    else set.delete(name);
+    this.element.className = [...set].join(" ");
+    return shouldAdd;
+  }
 }
 
 class FakeShadowRoot {
@@ -445,7 +453,7 @@ const REPLY_TEXT =
 const chromeStub = {
   runtime: {
     lastError: undefined,
-    getManifest: () => ({ version: "1.2.3" }),
+    getManifest: () => ({ version: "1.3.0" }),
     sendMessage(message, callback) {
       sentMessages.push(message);
       if (message.type === "GET_SETTINGS") {
@@ -457,6 +465,7 @@ const chromeStub = {
             rateLimit: 50,
             stealthMode: true,
             floatingButton: true,
+            autoDraftUnread: true,
           },
         });
       } else if (message.type === "GENERATE_REPLY") {
@@ -805,6 +814,102 @@ const junkLabels = documentStub.createElement("span");
 junkLabels.textContent = "Like Comment Share Repost Send";
 junkBox.appendChild(junkLabels);
 
+// An unread conversation from the messaging list. Opening it should draft one
+// reply into its composer; the Send control must never be pressed.
+const unreadThread = documentStub.createElement("div");
+unreadThread.className = "msg-thread";
+body.appendChild(unreadThread);
+
+const unreadMessage = documentStub.createElement("div");
+unreadMessage.className = "msg-s-event-listitem__body";
+unreadMessage.textContent =
+  "Following up on the platform engineering role - are you free for a quick call this week?";
+unreadThread.appendChild(unreadMessage);
+
+const unreadHeader = documentStub.createElement("div");
+unreadHeader.className = "msg-overlay-bubble-header";
+unreadThread.appendChild(unreadHeader);
+
+const unreadHeaderLink = documentStub.createElement("a");
+unreadHeaderLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/in/priya-sharma/"
+);
+unreadHeader.appendChild(unreadHeaderLink);
+
+const unreadHeaderTitle = documentStub.createElement("h2");
+unreadHeaderTitle.className = "msg-overlay-bubble-header__title";
+unreadHeaderTitle.textContent = "Priya Sharma";
+unreadHeaderLink.appendChild(unreadHeaderTitle);
+
+const unreadForm = documentStub.createElement("div");
+unreadForm.className = "msg-form";
+unreadThread.appendChild(unreadForm);
+
+const unreadEditor = documentStub.createElement("div");
+unreadEditor.className = "msg-form__contenteditable";
+unreadEditor.setAttribute("contenteditable", "true");
+unreadForm.appendChild(unreadEditor);
+
+let autoDraftClickedSend = false;
+const unreadSend = documentStub.createElement("button");
+unreadSend.className = "msg-form__send-button";
+unreadSend.textContent = "Send";
+unreadSend.addEventListener("click", () => {
+  autoDraftClickedSend = true;
+});
+unreadForm.appendChild(unreadSend);
+
+const unreadListItem = documentStub.createElement("li");
+unreadListItem.className =
+  "msg-conversations-container__convo-item " +
+  "msg-conversations-container__convo-item--unread";
+const unreadListLink = documentStub.createElement("a");
+unreadListLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/messaging/thread/2-unread-auto-draft/"
+);
+unreadListLink.textContent =
+  "Priya Sharma - Following up on the platform engineering role";
+unreadListItem.appendChild(unreadListLink);
+body.appendChild(unreadListItem);
+
+// A restyled chat window with no msg-* classes at all. The only way to find
+// the editor is to walk up from the Send button, and the thread context must
+// still come from the surrounding bubble.
+const weirdThread = documentStub.createElement("div");
+weirdThread.className = "new-chat-surface";
+body.appendChild(weirdThread);
+
+const weirdHeader = documentStub.createElement("div");
+weirdHeader.className = "new-chat-header";
+weirdThread.appendChild(weirdHeader);
+
+const weirdProfile = documentStub.createElement("a");
+weirdProfile.setAttribute("href", "https://www.linkedin.com/in/priya-sharma/");
+weirdProfile.textContent = "Priya Sharma";
+weirdHeader.appendChild(weirdProfile);
+
+const weirdBubble = documentStub.createElement("div");
+weirdBubble.className = "new-chat-bubble";
+weirdBubble.textContent =
+  "Can we walk through the migration timeline on a short call?";
+weirdThread.appendChild(weirdBubble);
+
+const weirdForm = documentStub.createElement("div");
+weirdForm.className = "new-chat-form";
+weirdThread.appendChild(weirdForm);
+
+const weirdEditor = documentStub.createElement("div");
+weirdEditor.className = "new-chat-editor";
+weirdEditor.setAttribute("contenteditable", "true");
+weirdForm.appendChild(weirdEditor);
+
+const weirdSend = documentStub.createElement("button");
+weirdSend.setAttribute("aria-label", "Send");
+weirdSend.textContent = "Send";
+weirdForm.appendChild(weirdSend);
+
 // ------------------------------------------------------------------- runner --
 
 const sandbox = {
@@ -963,6 +1068,18 @@ async function main() {
       )
     );
     check("greeting modal generates with the greeting prompt", sent);
+
+    const greetingModals = body.querySelectorAll(".ai-reply-modal-container");
+    const greetingReview = greetingModals[greetingModals.length - 1];
+    check(
+      "review dialog never offers an auto-submit action",
+      Boolean(
+        greetingReview?.shadowRoot &&
+          !/data-action="(?:send|post)"/.test(
+            greetingReview.shadowRoot.innerHTML || ""
+          )
+      )
+    );
   }
 
   // Messaging: the conversation above the box is the context.
@@ -1188,6 +1305,153 @@ async function main() {
       );
     }
   }
+
+  // Unread auto-draft: opening a conversation from the unread list must only
+  // prepare a reviewable draft. Nothing reaches the message box until Insert is
+  // approved, and Send is never pressed.
+  // Run this before the shortcut test, which leaves a review modal open.
+  body.querySelectorAll(".ai-reply-modal-container").forEach((modal) => {
+    modal.remove();
+  });
+
+  windowStub.location = {
+    href: "https://www.linkedin.com/messaging/thread/2-unread-auto-draft/",
+  };
+  documentStub.dispatch("click", makeEvent("click", unreadListLink));
+
+  const autoDraftModalShown = await waitFor(
+    () => body.querySelector(".ai-reply-modal-container") !== null,
+    8000
+  );
+  check(
+    "opening an unread conversation opens the review dialog",
+    autoDraftModalShown
+  );
+  check(
+    "auto-draft does not write into the message box before approval",
+    normalize(unreadEditor.textContent) === ""
+  );
+
+  const autoDraftModal = body.querySelector(".ai-reply-modal-container");
+  if (autoDraftModal && autoDraftModal.shadowRoot) {
+    check(
+      "auto-draft review dialog has no auto-submit action",
+      !/data-action="(?:send|post)"/.test(
+        autoDraftModal.shadowRoot.innerHTML || ""
+      )
+    );
+
+    const insertButton = autoDraftModal.shadowRoot.querySelector(
+      '[data-action="insert"]'
+    );
+    insertButton.dispatch("click", makeEvent("click", insertButton));
+  } else {
+    check("auto-draft review dialog has an Insert action", false);
+  }
+
+  const autoDrafted = await waitFor(
+    () => normalize(unreadEditor.textContent) === normalize(REPLY_TEXT),
+    8000
+  );
+  check(
+    "approving Insert writes the draft into the message box",
+    autoDrafted,
+    `(editor: "${unreadEditor.textContent}")`
+  );
+  check(
+    "auto-draft never presses Send",
+    autoDraftClickedSend === false
+  );
+
+  // Re-opening the same unread conversation must not burn a second request or
+  // reopen the review dialog.
+  unreadEditor.textContent = "";
+  const autoRequestsBefore = sentMessages.filter(
+    (message) => message.type === "GENERATE_REPLY"
+  ).length;
+  documentStub.dispatch("click", makeEvent("click", unreadListLink));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const autoRequestsAfter = sentMessages.filter(
+    (message) => message.type === "GENERATE_REPLY"
+  ).length;
+
+  check(
+    "re-opening the same unread conversation does not draft twice",
+    autoRequestsAfter === autoRequestsBefore,
+    `(${autoRequestsAfter - autoRequestsBefore} extra request(s))`
+  );
+
+  // Hide the classic composers so the restyled chat window is the only visible
+  // one; the trigger must find its editor by walking up from the Send button.
+  const hiddenRect = {
+    width: 0,
+    height: 0,
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  };
+  [messageEditor, noisyEditor, unreadEditor].forEach((editor) => {
+    editor._rect = { ...hiddenRect };
+  });
+
+  // Dedicated chat-window trigger: a visible AI Reply button on the Messaging
+  // page must still work when the generic composer scan misses the editor.
+  const fixedTriggerShown = await waitFor(
+    () => body.querySelector(".ai-reply-msg-fixed") !== null,
+    4000
+  );
+  check(
+    "messaging page exposes a fixed AI Reply trigger",
+    fixedTriggerShown
+  );
+
+  const fixedTrigger = body.querySelector(".ai-reply-msg-fixed");
+  if (fixedTrigger) {
+    const before = sentMessages.filter(
+      (message) => message.type === "GENERATE_REPLY"
+    ).length;
+    fixedTrigger.click();
+
+    const requested = await waitFor(
+      () =>
+        sentMessages.filter((message) => message.type === "GENERATE_REPLY")
+          .length > before,
+      4000
+    );
+    check("chat-window trigger generates a reply", requested);
+
+    const chatRequest = sentMessages
+      .filter((message) => message.type === "GENERATE_REPLY")
+      .slice(-1)[0];
+
+    check(
+      "chat-window trigger reads the restyled conversation",
+      /migration timeline/i.test(chatRequest?.payload?.postText || ""),
+      `(context: ${chatRequest?.payload?.postText || ""})`
+    );
+    check(
+      "chat-window trigger resolves the recipient for @tagging",
+      chatRequest?.payload?.mention?.name === "Priya Sharma",
+      `(mention: ${JSON.stringify(chatRequest?.payload?.mention)})`
+    );
+    check(
+      "chat-window trigger can use the profile username for @tagging",
+      chatRequest?.payload?.mention?.username === "priya-sharma",
+      `(mention: ${JSON.stringify(chatRequest?.payload?.mention)})`
+    );
+
+    const manualModals = body.querySelectorAll(".ai-reply-modal-container");
+    const manualModal = manualModals[manualModals.length - 1];
+    if (manualModal && manualModal.shadowRoot) {
+      const closeBtn = manualModal.shadowRoot.querySelector(
+        '[data-action="close"]'
+      );
+      closeBtn.dispatch("click", makeEvent("click", closeBtn));
+    }
+  }
+
+  windowStub.location = undefined;
 
   if (commentEditor) {
     documentStub.activeElement = commentEditor;

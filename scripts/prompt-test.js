@@ -207,6 +207,46 @@ check(
   /anniversary/i.test(greetingPrompt) && /1-2 warm/i.test(greetingPrompt)
 );
 
+const namedGreetingPrompt = api.buildPrompt(
+  "Priya Sharma - Completed 3 years at Northwind Labs (work anniversary)",
+  settings,
+  {
+    surface: "greeting",
+    mode: "compose",
+    charLimit: 500,
+    recipientName: "Priya Sharma",
+  }
+);
+
+check(
+  "greeting prompt asks for the recipient's first name",
+  /Begin the message with the recipient's first name, "Priya"/i.test(
+    namedGreetingPrompt
+  ),
+  "(prompt did not name Priya)"
+);
+check(
+  "greeting prompt forbids an @mention",
+  /Do not use an @mention/i.test(namedGreetingPrompt)
+);
+
+const capsGreetingPrompt = api.buildPrompt(
+  "OM PRAKASH NISHAD - Completed 4 years at Wipro (work anniversary)",
+  settings,
+  {
+    surface: "greeting",
+    mode: "compose",
+    charLimit: 500,
+    recipientName: "OM PRAKASH NISHAD",
+  }
+);
+
+check(
+  "greeting prompt softens an all-caps name",
+  /"Om"/.test(capsGreetingPrompt),
+  "(prompt did not use Om)"
+);
+
 // ------------------------------------------------- recipient @mentions ------
 
 check(
@@ -268,6 +308,12 @@ check(
   mentions.applyMention(`@Priya ${body}`, nameMention) === `@Priya Sharma ${body}`
 );
 check(
+  "a bare leading name is replaced, not doubled",
+  mentions.applyMention("Priya, thanks for the update.", nameMention) ===
+    "@Priya Sharma thanks for the update.",
+  `(${mentions.applyMention("Priya, thanks for the update.", nameMention)})`
+);
+check(
   "a text that merely starts with @ is not truncated",
   mentions.applyMention("@channel please review this.", nameMention) ===
     "@Priya Sharma @channel please review this.",
@@ -275,9 +321,52 @@ check(
 );
 check(
   "every composer with a recipient can be tagged",
-  ["comment", "message", "generic", "invite", "greeting"].every((surface) =>
+  ["comment", "message", "generic", "invite"].every((surface) =>
     mentions.surfaceSupportsMention(surface)
   ) && !mentions.surfaceSupportsMention("post")
+);
+check(
+  "greetings are addressed by name instead of @mentioned",
+  !mentions.surfaceSupportsMention("greeting")
+);
+check(
+  "a greeting that lacks the name gets it prepended",
+  mentions.ensureRecipientName(
+    "Wishing you a very happy birthday!",
+    "Rajat Kumar"
+  ) === "Rajat, Wishing you a very happy birthday!",
+  `(${mentions.ensureRecipientName(
+    "Wishing you a very happy birthday!",
+    "Rajat Kumar"
+  )})`
+);
+check(
+  "a greeting that already names the recipient is untouched",
+  mentions.ensureRecipientName(
+    "Rajat, wishing you a very happy birthday!",
+    "Rajat Kumar"
+  ) === "Rajat, wishing you a very happy birthday!"
+);
+check(
+  "a generic salutation is replaced with the recipient's name",
+  mentions.ensureRecipientName("Hi there, happy birthday!", "Rajat Kumar") ===
+    "Hi Rajat, happy birthday!",
+  `(${mentions.ensureRecipientName(
+    "Hi there, happy birthday!",
+    "Rajat Kumar"
+  )})`
+);
+check(
+  "all-caps first names are softened for a greeting",
+  mentions.firstNameOf("OM PRAKASH NISHAD") === "Om" &&
+    mentions.ensureRecipientName(
+      "congratulations on 4 years at Wipro!",
+      "OM PRAKASH NISHAD"
+    ) === "Om, congratulations on 4 years at Wipro!",
+  `(${mentions.ensureRecipientName(
+    "congratulations on 4 years at Wipro!",
+    "OM PRAKASH NISHAD"
+  )})`
 );
 check(
   "degree badges are stripped from scraped names",

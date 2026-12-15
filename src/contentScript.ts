@@ -14,7 +14,9 @@ import {
   findComposerInContainer,
   findComposers,
   findComposerToolbar,
+  findMessageComposer,
   getComposerContext,
+  getEditableText,
   getFocusedComposer,
   getSurfaceLimit,
   hasButtonInjected,
@@ -29,7 +31,24 @@ import {
   GenerateReplyResponse,
   UserSettings,
 } from "./types/index.js";
-import { formatMention, surfaceSupportsMention } from "./utils/mentions.js";
+import { firstNameOf, formatMention, surfaceSupportsMention } from "./utils/mentions.js";
+import {
+  buildGreetingContext,
+  findCatchupCardByName,
+  findCatchupCards,
+  isCatchupPage,
+  isNativeAction,
+  openWishComposer,
+  templateGreeting,
+  typeWishDraft,
+  type CatchupCard,
+} from "./utils/catchup.js";
+import { cleanupText } from "./utils/text.js";
+import {
+  currentThreadKey,
+  setupAutoDraftWatcher,
+  type UnreadThreadOpen,
+} from "./utils/autoDraft.js";
 
 console.log("[Content Script] LinkedIn AI Reply Assistant loaded");
 
@@ -47,7 +66,23 @@ let activeRequest: {
   payload: GenerateReplyRequest["payload"];
   composer: ComposerInfo;
   context: ComposerContext;
+  catchupCard?: CatchupCard;
 } | null = null;
+
+// Throttle for the extra Catch-up card buttons
+let lastCatchupScanAt = 0;
+
+// Only one approved insertion may run at a time. Two overlapping human-paced
+// typing actions on the same page would type into whichever composer got focus
+// last.
+let approvedActionInProgress = false;
+
+// Unread auto-draft state. One reviewable draft per opened conversation; the
+// text is only written when the user presses Insert, and never sent by us.
+let settingsLoaded = false;
+let autoDraftBusy = false;
+let autoDraftErrorNotified = false;
+let scanAutoDraft: () => void = () => {};
 
 // Floating quick button state
 let floatingButton: HTMLButtonElement | null = null;
@@ -57,6 +92,12 @@ let hideFloatingTimer: number | null = null;
 // Most recent composer the user interacted with (for the keyboard shortcut)
 let lastFocusedComposer: ComposerInfo | null = null;
 let lastTriggerAt = 0;
+
+// Dedicated messaging trigger. Messaging class names change often, so the
+// chat window gets its own button instead of relying on the generic scan.
+let messagingFixedButton: HTMLButtonElement | null = null;
+let messagingScanTimer: number | null = null;
+let lastMessagingLog = "";
 
 /**
  * Initialize the content script
@@ -69,6 +110,8 @@ function init(): void {
   setupMutationObserver();
   setupFloatingButton();
   setupShortcutListener();
+  setupMessagingTrigger();
+  setupAutoDraft();
   watchSettings();
 
   console.log("[Content Script] Initialization complete");
@@ -153,6 +196,119 @@ function injectButtons(): void {
     `[Content Script] Composers: ${composers.length}, comment boxes: ${commentContainers.length}, comment triggers: ${triggerCount}, buttons added: ${injectedCount}`
   );
   console.log(`[Content Script] Scan: ${describeEditables()}`);
+
+  injectCatchupButtons();
+}
+
+/**
+ * Adds an "AI Wish" button to every Catch-up card.
+ *
+ * Clicking it generates a greeting from the card, then the review modal asks
+ * for approval before any text is typed into LinkedIn's composer.
+ */
+function injectCatchupButtons(): void {
+  if (!isCatchupPage()) return;
+
+  const now = Date.now();
+  if (now - lastCatchupScanAt < 500) return;
+  lastCatchupScanAt = now;
+
+  // Remove buttons left behind after LinkedIn swapped the card's action for a
+  // "Message sent" state. The card may no longer match the native-action scan,
+  // so this runs before it and looks at the card copy directly.
+  document
+    .querySelectorAll<HTMLElement>(".ai-reply-catchup-btn")
+    .forEach((button) => {
+      const scope =
+        button.closest<HTMLElement>(
+          ".catchup-card, [class*='catchup-card'], li, article, .artdeco-card"
+        ) || button.parentElement;
+
+      if (!scope) {
+        button.remove();
+        return;
+      }
+
+      const scopeText = cleanupText(
+        scope.innerText || scope.textContent || ""
+      );
+      const stillHasAction = Array.from(
+        scope.querySelectorAll<HTMLElement>("button, a, [role='button']")
+      ).some(isNativeAction);
+
+      if (!stillHasAction || /\bmessages?\s+sent\b/i.test(scopeText)) {
+        button.remove();
+      }
+    });
+
+  const cards = findCatchupCards();
+  let added = 0;
+
+  for (const card of cards) {
+    const existingButton = card.element.querySelector<HTMLButtonElement>(
+      ".ai-reply-catchup-btn"
+    );
+
+    // Once LinkedIn marks the card as answered there is no composer left to
+    // open, so remove our wish button instead of leaving a dead control behind.
+    if (card.messageSent || card.element.dataset.aiCatchupSent === "1") {
+      existingButton?.remove();
+    }
+
+    const parent = card.actionButton.parentElement;
+    if (!parent) continue;
+
+    if (!card.messageSent && card.element.dataset.aiCatchupSent !== "1" && !existingButton) {
+      try {
+        const button = createButton("AI Wish");
+        button.classList.add("ai-reply-catchup-btn");
+        button.dataset.aiCatchupName = card.name;
+        button.title = `Draft a personal wish for ${card.name} (review before inserting)`;
+        button.setAttribute(
+          "aria-label",
+          `Draft an AI wish for ${card.name} (review before inserting)`
+        );
+
+        button.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          // The card may have been rebuilt since the button was injected.
+          const liveCard = findCatchupCardByName(card.name) || card;
+          void handleCatchupWish(liveCard, button);
+        });
+
+        parent.insertBefore(button, card.actionButton.nextSibling);
+        added++;
+      } catch (error) {
+        console.error("[Content Script] Could not add an AI Wish button:", error);
+      }
+    }
+
+    // A second, plain link for the "then comment on their post" half of the
+    // workflow. It stays available after the wish is sent.
+    if (card.postUrl && !card.element.querySelector(".ai-reply-catchup-link")) {
+      try {
+        const link = document.createElement("a");
+        link.className = "ai-reply-catchup-link";
+        link.href = card.postUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Comment on post";
+        link.title =
+          "Open the post, then use AI Reply and Insert to comment yourself";
+        const anchor =
+          parent.querySelector(".ai-reply-catchup-btn") || card.actionButton;
+        parent.insertBefore(link, anchor.nextSibling);
+        added++;
+      } catch (error) {
+        console.error("[Content Script] Could not add a post comment link:", error);
+      }
+    }
+  }
+
+  if (added > 0) {
+    console.log(`[Content Script] Catch-up controls added: ${added}/${cards.length}`);
+  }
 }
 
 /**
@@ -270,6 +426,7 @@ function setupMutationObserver(): void {
 
     debounceTimer = window.setTimeout(() => {
       injectButtons();
+      ensureMessagingTrigger();
     }, 300);
   });
 
@@ -324,6 +481,13 @@ function handleFocusIn(event: FocusEvent): void {
   if (hideFloatingTimer) {
     clearTimeout(hideFloatingTimer);
     hideFloatingTimer = null;
+  }
+
+  // Messaging has its own always-visible trigger; do not stack the floating
+  // button on top of the composer as well.
+  if (isMessagingSurface()) {
+    hideFloatingButton();
+    return;
   }
 
   if (!settings.floatingButton || !floatingButton) {
@@ -391,13 +555,236 @@ function hideFloatingButton(): void {
 }
 
 /**
+ * True on the Messaging page or while a chat overlay is open.
+ */
+function isMessagingSurface(): boolean {
+  try {
+    const path = window.location?.pathname || "";
+    const href = window.location?.href || "";
+    if (/\/messaging(?:\/|$)/i.test(path) || /\/messaging(?:\/|$)/i.test(href)) {
+      return true;
+    }
+
+    return Boolean(
+      document.querySelector(
+        "[class*='msg-overlay-conversation-bubble'], .msg-overlay-conversation-bubble, [class*='msg-overlay-conversation']"
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function logMessagingOnce(message: string): void {
+  if (message === lastMessagingLog) return;
+  lastMessagingLog = message;
+  console.log(`[Messaging] ${message}`);
+}
+
+/**
+ * Dedicated trigger for the open chat window.
+ *
+ * Messaging class names have changed repeatedly and the generic composer
+ * scanner can miss the editor entirely. This injects a visible button into the
+ * conversation itself and keeps a fixed fallback on the Messaging page, so
+ * there is always a way to request a reply for the open thread.
+ */
+function setupMessagingTrigger(): void {
+  ensureMessagingTrigger();
+
+  if (messagingScanTimer !== null) return;
+
+  const tick = (): void => {
+    ensureMessagingTrigger();
+    messagingScanTimer = setTimeout(tick, 1500) as unknown as number;
+  };
+
+  messagingScanTimer = setTimeout(tick, 1500) as unknown as number;
+}
+
+function ensureMessagingTrigger(): void {
+  if (!isMessagingSurface()) {
+    messagingFixedButton?.remove();
+    messagingFixedButton = null;
+    lastMessagingLog = "";
+    return;
+  }
+
+  ensureMessagingFixedButton();
+
+  const composer = findMessageComposer();
+  if (!composer) {
+    logMessagingOnce(
+      "Messaging page detected, but no chat composer is visible yet. Open a conversation (or click into it) and the AI Reply trigger will attach."
+    );
+    return;
+  }
+
+  const pane =
+    composer.element.closest<HTMLElement>(
+      ".msg-thread, [class*='msg-thread'], [class*='msg-overlay-conversation-bubble'], [class*='msg-s-message-list'], [class*='message-thread']"
+    ) || composer.container;
+
+  ensureMessagingInlineButton(composer, pane);
+
+  logMessagingOnce(
+    `Chat composer detected (${
+      composer.element.getAttribute("class") || composer.element.tagName
+    }). AI Reply trigger is ready.`
+  );
+}
+
+function ensureMessagingInlineButton(
+  composer: ComposerInfo,
+  pane: HTMLElement
+): void {
+  if (!pane) return;
+
+  const existing = Array.from(
+    pane.querySelectorAll<HTMLElement>(".ai-reply-btn")
+  ).find(
+    (button) =>
+      !button.classList.contains("ai-reply-msg-fixed") &&
+      button.getBoundingClientRect().width > 0
+  );
+  if (existing) return;
+
+  const footer =
+    composer.container.querySelector<HTMLElement>(
+      ".msg-form__footer, [class*='msg-form__footer']"
+    ) ||
+    composer.container.querySelector<HTMLElement>("form") ||
+    composer.container;
+
+  // Never place the button inside the editor itself.
+  const target = footer.closest("[contenteditable]") ? pane : footer;
+
+  const button = createButton("AI Reply");
+  button.classList.add("ai-reply-msg-inline");
+  button.style.position = "relative";
+  button.style.zIndex = "30";
+  button.style.flexShrink = "0";
+  button.setAttribute(
+    "title",
+    "Read the recent messages in this chat and draft a tagged reply"
+  );
+
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void triggerMessagingReply(button);
+  });
+
+  target.appendChild(button);
+  console.log("[Messaging] AI Reply button added inside the open chat window");
+}
+
+function ensureMessagingFixedButton(): void {
+  if (messagingFixedButton?.isConnected) return;
+
+  const existing = document.querySelector<HTMLButtonElement>(
+    ".ai-reply-msg-fixed"
+  );
+  if (existing) {
+    messagingFixedButton = existing;
+    return;
+  }
+
+  const button = createButton("AI Reply");
+  button.classList.add("ai-reply-msg-fixed");
+  button.setAttribute(
+    "title",
+    "Read the recent messages in this chat and draft a tagged reply"
+  );
+  button.style.position = "fixed";
+  button.style.right = "24px";
+  button.style.bottom = "120px";
+  button.style.zIndex = "999999";
+  button.style.display = "inline-flex";
+  button.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.28)";
+
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void triggerMessagingReply(button);
+  });
+
+  document.body.appendChild(button);
+  messagingFixedButton = button;
+  console.log("[Messaging] Floating AI Reply trigger added");
+}
+
+/**
+ * Generates a reply for the currently open conversation and shows it in the
+ * review dialog. The user approves Insert and presses Send themselves.
+ */
+async function triggerMessagingReply(button: HTMLButtonElement): Promise<void> {
+  const composer = findMessageComposer();
+
+  if (!composer) {
+    const editables = Array.from(
+      document.querySelectorAll<HTMLElement>("[contenteditable], textarea")
+    )
+      .slice(0, 25)
+      .map((element) => ({
+        tag: element.tagName.toLowerCase(),
+        class: (element.getAttribute("class") || "").slice(0, 120),
+        aria: element.getAttribute("aria-label"),
+        placeholder:
+          element.getAttribute("placeholder") ||
+          element.getAttribute("data-placeholder"),
+        editable: element.getAttribute("contenteditable"),
+        width: Math.round(element.getBoundingClientRect().width),
+        height: Math.round(element.getBoundingClientRect().height),
+      }));
+
+    console.warn("[Messaging] AI Reply clicked but no chat composer was found", {
+      page: window.location?.href || "",
+      iframes: document.querySelectorAll("iframe").length,
+      editables,
+    });
+
+    showNotification(
+      "Could not find the message box. Click inside the conversation's message box, then click AI Reply again.",
+      "error"
+    );
+    return;
+  }
+
+  console.log(
+    `[Messaging] Generating for chat composer (${composer.element.getAttribute(
+      "class"
+    ) || composer.element.tagName})`
+  );
+
+  lastFocusedComposer = composer;
+  await handleGenerate(composer, button);
+}
+
+/**
  * Listens for the keyboard shortcut forwarded by the service worker.
  */
 function setupShortcutListener(): void {
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "TRIGGER_REPLY") {
       void triggerForActiveComposer();
     }
+
+    if (message?.type === "PING") {
+      try {
+        sendResponse({
+          ok: true,
+          messaging: isMessagingSurface(),
+          url: window.location?.href || "",
+          composers: findComposers().length,
+        });
+      } catch (error) {
+        sendResponse({ ok: false, error: String(error) });
+      }
+      return false;
+    }
+
+    return false;
   });
 
   // Fallback: if the browser did not register the command, catch the key combo here.
@@ -499,6 +886,289 @@ async function handleGenerate(
 }
 
 /**
+ * Watches for unread conversations being opened and prepares a reviewable
+ * draft for them.
+ *
+ * The watcher only generates text: the review modal is the approval gate, and
+ * the user presses Insert and then Send themselves.
+ */
+function setupAutoDraft(): void {
+  scanAutoDraft = setupAutoDraftWatcher({
+    isEnabled: () => settingsLoaded && settings.autoDraftUnread === true,
+    onUnreadThread: (open) => handleAutoDraftUnread(open),
+  });
+}
+
+/**
+ * Accepts or declines an auto-draft for an unread conversation. Declining lets
+ * the watcher offer the same conversation again after the interfering action
+ * or modal is gone.
+ */
+function handleAutoDraftUnread(open: UnreadThreadOpen): boolean {
+  if (
+    !settingsLoaded ||
+    !settings.autoDraftUnread ||
+    autoDraftBusy ||
+    approvedActionInProgress ||
+    currentModal
+  ) {
+    return false;
+  }
+
+  autoDraftBusy = true;
+  void runAutoDraft(open);
+  return true;
+}
+
+/**
+ * Generates one reply for a newly opened unread conversation and opens it for
+ * review. Nothing reaches LinkedIn until the user presses Insert, and Send is
+ * always the user's own click.
+ */
+async function runAutoDraft(open: UnreadThreadOpen): Promise<void> {
+  const { composer, context, threadUrlKey } = open;
+
+  try {
+    const payload: GenerateReplyRequest["payload"] = {
+      postText: context.contextText,
+      authorName: context.authorName,
+      surface: context.surface,
+      mode: context.mode,
+      recipientName: context.recipientName,
+      mention: context.mention,
+      draft: context.draft,
+    };
+
+    console.log(
+      `[Content Script] Auto-drafting unread conversation (${context.contextText.length} chars)`
+    );
+
+    const response = await sendGenerateReplyMessage(payload);
+
+    // The user may have switched conversations, opened the review modal or
+    // turned the feature off while the provider was answering.
+    if (!settings.autoDraftUnread) return;
+    if (approvedActionInProgress || currentModal) {
+      console.log("[Content Script] Auto-draft discarded: another action is active");
+      return;
+    }
+    if (threadUrlKey && currentThreadKey() !== threadUrlKey) {
+      console.log("[Content Script] Auto-draft discarded: conversation changed");
+      return;
+    }
+
+    if (!response.success || !response.reply) {
+      const message = response.error || "could not reach the AI provider";
+      console.warn("[Content Script] Auto-draft failed:", message);
+
+      if (!autoDraftErrorNotified) {
+        autoDraftErrorNotified = true;
+        showNotification(
+          response.rateLimitReached
+            ? "Auto-draft skipped: the daily AI limit is reached."
+            : `Auto-draft skipped: ${message}`,
+          "error"
+        );
+      }
+      return;
+    }
+
+    const target = composer;
+
+    if (getEditableText(target.element).trim().length > 0) {
+      console.log(
+        "[Content Script] Auto-draft skipped: the message box already has text"
+      );
+      return;
+    }
+
+    // Approval gate: only prepare the reply. The text does not reach LinkedIn
+    // until the user presses Insert in the review dialog, and Send is always
+    // the user's own click.
+    activeRequest = { payload, composer: target, context };
+    displayReply(
+      response.reply,
+      response.usageCount || 0,
+      target,
+      context,
+      undefined,
+      "Auto-draft from unread messages. Nothing is written until you press Insert, and nothing is sent until you press Send yourself."
+    );
+  } catch (error) {
+    console.error("[Content Script] Auto-draft error:", error);
+
+    if (!autoDraftErrorNotified) {
+      autoDraftErrorNotified = true;
+      showNotification(
+        "Auto-draft skipped: could not reach the AI provider.",
+        "error"
+      );
+    }
+  } finally {
+    autoDraftBusy = false;
+  }
+}
+
+/**
+ * Generates a reviewable greeting for a Catch-up card, with a local template
+ * as the fallback when the provider is not configured or the request fails.
+ */
+async function handleCatchupWish(
+  card: CatchupCard,
+  button?: HTMLButtonElement
+): Promise<void> {
+  if (!card.actionButton.isConnected) {
+    card = findCatchupCardByName(card.name) || card;
+  }
+
+  if (card.messageSent) {
+    showNotification(
+      `A message was already sent to ${card.firstName}. Open the conversation to send another.`,
+      "error"
+    );
+    return;
+  }
+
+  const contextText = buildGreetingContext(card);
+  const payload: GenerateReplyRequest["payload"] = {
+    postText: contextText,
+    authorName: card.name,
+    surface: "greeting",
+    mode: "compose",
+    recipientName: card.name,
+  };
+
+  // A greeting composer is only used for targeting and display here. The
+  // actual message box is opened after the user approves the text.
+  const composer: ComposerInfo = {
+    element: card.actionButton,
+    container: card.element,
+    surface: "greeting",
+    label: "AI Greeting",
+  };
+
+  const context: ComposerContext = {
+    contextText,
+    surface: "greeting",
+    mode: "compose",
+    authorName: card.name,
+    recipientName: card.name,
+    mention: undefined,
+  };
+
+  if (button) setButtonLoading(button, true);
+
+  try {
+    const response = await sendGenerateReplyMessage(payload);
+
+    if (response.success && response.reply) {
+      activeRequest = { payload, composer, context, catchupCard: card };
+      displayReply(
+        response.reply,
+        response.usageCount || 0,
+        composer,
+        context,
+        card
+      );
+      if (button) setButtonSuccess(button);
+      return;
+    }
+
+    // A missing key or a rate limit should not make the feature dead. The
+    // template still contains the name and the occasion, and the user reviews
+    // it before anything is typed or sent.
+    const fallback = templateGreeting(card);
+    activeRequest = { payload, composer, context, catchupCard: card };
+    displayReply(
+      fallback,
+      0,
+      composer,
+      context,
+      card,
+      `AI draft unavailable (${response.error || "unknown error"}). This simple template is ready for you to edit.`
+    );
+    if (button) setButtonError(button, true);
+    showNotification(
+      "AI draft unavailable. A simple template is ready to review.",
+      "error"
+    );
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not generate a greeting";
+    const fallback = templateGreeting(card);
+    activeRequest = { payload, composer, context, catchupCard: card };
+    displayReply(
+      fallback,
+      0,
+      composer,
+      context,
+      card,
+      `AI draft unavailable (${message}). This simple template is ready for you to edit.`
+    );
+    if (button) setButtonError(button, true);
+    showNotification(
+      "Could not reach the AI provider. A simple template is ready to review.",
+      "error"
+    );
+  } finally {
+    if (button) {
+      setButtonLoading(button, false);
+    }
+  }
+}
+
+/**
+ * "Insert only" for a Catch-up greeting: opens the same verified conversation,
+ * types the approved text slowly, and leaves it unsent for the user to review
+ * and Send themselves.
+ */
+async function handleCatchupInsert(
+  text: string,
+  context: ComposerContext,
+  card: CatchupCard | undefined
+): Promise<void> {
+  const name = context.recipientName || context.authorName || card?.name;
+
+  if (!name) {
+    showNotification(
+      "Could not read the recipient's name, so nothing was typed.",
+      "error"
+    );
+    return;
+  }
+
+  if (approvedActionInProgress) {
+    showNotification(
+      "Another approved message or comment is still being handled. Wait for it to finish.",
+      "error"
+    );
+    return;
+  }
+
+  approvedActionInProgress = true;
+
+  try {
+    const liveCard = findCatchupCardByName(name) || card;
+    const openComposer = await openWishComposer(liveCard, name);
+    await typeWishDraft(openComposer, text);
+
+    showNotification(
+      `Message typed for ${
+        liveCard?.firstName || firstNameOf(name) || name
+      }. Review it and press Send yourself.`,
+      "success"
+    );
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not type the message";
+    console.error("[Content Script] Catch-up draft failed:", error);
+    showNotification(message, "error");
+  } finally {
+    approvedActionInProgress = false;
+  }
+}
+
+/**
  * Sends a message to the service worker to generate a reply
  * Includes retry logic for when service worker is inactive
  */
@@ -540,13 +1210,35 @@ function sendGenerateReplyMessage(
 }
 
 /**
+ * One-line explanation of what Insert will do, so the approval gate is clear.
+ */
+function approvalNote(surface: ComposerContext["surface"]): string {
+  switch (surface) {
+    case "greeting":
+      return "Insert opens LinkedIn's verified composer and types this greeting there. Nothing is sent - press Send yourself.";
+    case "comment":
+      return "Insert writes this comment into the post's comment box. Nothing is posted - press Post yourself.";
+    case "message":
+      return "Insert writes this message into the conversation. Nothing is sent - press Send yourself.";
+    case "invite":
+      return "Insert fills the connection note. Nothing is sent - send the invitation yourself.";
+    case "post":
+      return "Insert writes the draft into the post composer. Nothing is published - press Post yourself.";
+    default:
+      return "Insert writes this text into the box. Nothing is submitted until you press the platform's button yourself.";
+  }
+}
+
+/**
  * Displays the generated reply in a modal
  */
 function displayReply(
   reply: string,
   usageCount: number,
   composer: ComposerInfo,
-  context: ComposerContext
+  context: ComposerContext,
+  catchupCard?: CatchupCard,
+  notice?: string
 ): void {
   if (currentModal) {
     currentModal.hide();
@@ -554,6 +1246,14 @@ function displayReply(
   }
 
   const charLimit = getSurfaceLimit(context.surface, settings.maxLength);
+
+  // A greeting generated from an inline composer can still find its card for
+  // the "Open their post" link.
+  const greetingCard =
+    context.surface === "greeting"
+      ? catchupCard ||
+        findCatchupCardByName(context.recipientName || context.authorName)
+      : undefined;
 
   // Tell the user up front whether the text they are about to insert tags the
   // person, instead of leaving an untagged reply to be discovered after posting.
@@ -576,6 +1276,8 @@ function displayReply(
     charLimit,
     mention: taggedMention,
     mentionMissing: Boolean(taggingEnabled && !taggedMention),
+    postUrl: greetingCard?.postUrl,
+    note: notice || approvalNote(context.surface),
   });
 
   modal.onAction((action, text) => {
@@ -585,7 +1287,11 @@ function displayReply(
       void handleCopyAction(text);
       closeModal();
     } else if (action === "insert") {
-      void handleInsertAction(text, composer);
+      if (context.surface === "greeting") {
+        void handleCatchupInsert(text, context, greetingCard);
+      } else {
+        void handleInsertAction(text, composer);
+      }
       closeModal();
     } else if (action === "regenerate") {
       void handleRegenerate(modal);
@@ -732,6 +1438,9 @@ function loadSettings(): void {
     }
     if (response?.settings) {
       settings = { ...DEFAULT_SETTINGS, ...response.settings };
+      settingsLoaded = true;
+      // An unread conversation may already be open when the tab loads.
+      scanAutoDraft();
     }
   });
 }
@@ -741,9 +1450,16 @@ function watchSettings(): void {
     if (areaName !== "sync" || !changes.settings) return;
 
     settings = { ...DEFAULT_SETTINGS, ...changes.settings.newValue };
+    settingsLoaded = true;
 
     if (!settings.floatingButton) {
       hideFloatingButton();
+    }
+
+    // Picking the setting back up should immediately draft an open unread
+    // conversation instead of waiting for the next click.
+    if (settings.autoDraftUnread) {
+      scanAutoDraft();
     }
   });
 }

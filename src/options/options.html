@@ -229,6 +229,25 @@
 
             <div class="form-group">
               <label class="checkbox-label">
+                <input type="checkbox" id="autoDraftUnread" class="checkbox-input" />
+                <span class="checkbox-text">
+                  <strong>Auto-draft unread messages</strong>
+                  <span class="checkbox-description">
+                    When you open a conversation that still has unread messages, generate one reply
+                    and open it for review. Nothing is written into the message box until you press
+                    Insert, and nothing is sent until you press Send yourself. Text you already
+                    typed is never overwritten.
+                  </span>
+                </span>
+              </label>
+              <p class="help-text">
+                Uses one AI request per unread conversation you open and counts towards the daily
+                limit. Turn it off if you prefer to generate messages manually.
+              </p>
+            </div>
+
+            <div class="form-group">
+              <label class="checkbox-label">
                 <input type="checkbox" id="mentionRecipient" class="checkbox-input" />
                 <span class="checkbox-text">
                   <strong>Tag the recipient with @username</strong>

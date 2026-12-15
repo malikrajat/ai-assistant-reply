@@ -12,6 +12,7 @@ let usageProgressBar: HTMLElement;
 let toneSelect: HTMLSelectElement;
 let openOptionsBtn: HTMLButtonElement;
 let providerLabel: HTMLElement;
+let pageStatusEl: HTMLElement;
 
 /**
  * Initialize the popup page
@@ -31,6 +32,9 @@ async function init(): Promise<void> {
     // Load quick settings
     await loadQuickSettings();
 
+    // Confirm the content script is injected on the active LinkedIn tab
+    await checkPageStatus();
+
     console.log("[Popup] Initialization complete");
 }
 
@@ -46,6 +50,7 @@ function getDOMElements(): void {
     toneSelect = document.getElementById("toneSelect") as HTMLSelectElement;
     openOptionsBtn = document.getElementById("openOptions") as HTMLButtonElement;
     providerLabel = document.getElementById("providerLabel") as HTMLElement;
+    pageStatusEl = document.getElementById("pageStatus") as HTMLElement;
 }
 
 /**
@@ -124,6 +129,58 @@ async function handleToneChange(): Promise<void> {
         console.log(`[Popup] Tone changed to: ${newTone}`);
     } catch (error) {
         console.error("[Popup] Error changing tone:", error);
+    }
+}
+
+/**
+ * Verifies the content script is running on the active LinkedIn tab, so a
+ * missing trigger can be told apart from a missing host permission.
+ */
+async function checkPageStatus(): Promise<void> {
+    if (!pageStatusEl) return;
+
+    try {
+        const tabs = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+        });
+        const tab = tabs[0];
+        const url = tab?.url || "";
+
+        if (url && !/^https:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\//i.test(url)) {
+            pageStatusEl.textContent =
+                "Open a LinkedIn tab, then reopen this popup to check the page trigger.";
+            pageStatusEl.style.color = "#6b7280";
+            return;
+        }
+
+        if (typeof tab?.id !== "number") {
+            pageStatusEl.textContent = "No active tab to check.";
+            pageStatusEl.style.color = "#6b7280";
+            return;
+        }
+
+        chrome.tabs.sendMessage(
+            tab.id,
+            { type: "PING" },
+            (response?: { ok?: boolean; messaging?: boolean }) => {
+                if (chrome.runtime.lastError || !response?.ok) {
+                    pageStatusEl.textContent =
+                        "Content script is not running here. Open Details → Site access → On all sites, then reload LinkedIn.";
+                    pageStatusEl.style.color = "#b91c1c";
+                    return;
+                }
+
+                pageStatusEl.textContent = response.messaging
+                    ? "Ready in Messaging. Use the AI Reply button in the chat or the fixed button at bottom-right."
+                    : "Ready on this LinkedIn page.";
+                pageStatusEl.style.color = "#166534";
+            }
+        );
+    } catch (error) {
+        console.warn("[Popup] Could not check the page status:", error);
+        pageStatusEl.textContent = "Could not check this tab.";
+        pageStatusEl.style.color = "#6b7280";
     }
 }
 

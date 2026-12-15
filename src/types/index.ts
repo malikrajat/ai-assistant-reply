@@ -39,6 +39,7 @@ export interface UserSettings {
   rateLimit: number;
   stealthMode: boolean; // Enable typing simulation
   floatingButton: boolean; // Show the quick "✨" button next to any text box
+  autoDraftUnread: boolean; // Draft a reply when an unread conversation is opened
   mentionRecipient: boolean; // Tag the recipient with an @mention in comments and messages
   mentionStyle: MentionStyle; // "@Name" (LinkedIn's own form) or "@username"
 }
@@ -63,6 +64,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   rateLimit: 50,
   stealthMode: true,
   floatingButton: true,
+  autoDraftUnread: true,
   mentionRecipient: true,
   mentionStyle: "name"
 };
