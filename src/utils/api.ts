@@ -35,6 +35,20 @@ export interface ResolvedProviderConfig {
   baseUrl: string;
 }
 
+/** "OM" -> "Om"; matches the service worker's greeting naming. */
+function greetingFirstName(name: string): string {
+  const raw = name.trim().split(/\s+/)[0] || "";
+  if (raw.length < 2 || raw !== raw.toUpperCase()) return raw;
+
+  return raw
+    .toLowerCase()
+    .replace(
+      /(^|[-'’])(\p{L})/gu,
+      (_match, prefix: string, letter: string) =>
+        prefix + letter.toUpperCase()
+    );
+}
+
 /**
  * Surface-specific instructions. Each composer needs a different shape of
  * answer: a comment is public and short, a DM is conversational, an
@@ -69,6 +83,8 @@ Rules: 1-2 warm, specific sentences, mention the occasion naturally, no hashtags
 no generic filler like "Wishing you all the best in your future endeavours", and never use
 customer-service wording such as "we have received", "we will let you know" or
 "thank you for reaching out" - this is a personal congratulations note.
+Open with the person's first name followed by a comma, for example "Amarinder, wishing you a
+very happy birthday!" when that name is available. Never use an @mention.
 Keep it under ${charLimit} characters.`;
 
     case "post":
@@ -150,6 +166,15 @@ the text you return is posted publicly exactly as written.`
       `A mention of the recipient ("@username") is added automatically before your text. Do not
 write an @mention, a greeting, a salutation or the recipient's name yourself - start directly
 with the body of the text, and use the whole character budget for that body.`
+    );
+  }
+
+  if (surface === "greeting" && meta.recipientName) {
+    const firstName = greetingFirstName(meta.recipientName);
+    sections.push(
+      `Begin the message with the recipient's first name, "${firstName}", followed by a comma.
+Use the name once at the start; do not repeat it. Do not use an @mention.
+For example: "${firstName}, wishing you a very happy birthday!"`
     );
   }
 

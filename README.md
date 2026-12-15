@@ -1,7 +1,7 @@
 # LinkedIn AI Reply Assistant
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.2.3-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.2.1">
+  <img src="https://img.shields.io/badge/version-1.3.0-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.3.0">
   <img src="https://img.shields.io/badge/Manifest-V3-success" alt="Manifest V3">
   <img src="https://img.shields.io/badge/Chrome-91%2B-blue?logo=googlechrome&logoColor=white" alt="Chrome 91 or newer">
   <img src="https://img.shields.io/badge/TypeScript-strict-blue?logo=typescript&logoColor=white" alt="Strict TypeScript">
@@ -81,7 +81,7 @@ Feed post
 
 The same flow works for comments, LinkedIn messages and InMail, connection-request notes,
 "Catch up" greetings and the post composer. The label changes with the surface
-(`AI Reply`, `AI Note`, `AI Greeting`, `AI Draft`), and so does the prompt behind it.
+(`AI Reply`, `AI Note`, `AI Wish`, `AI Greeting`, `AI Draft`), and so does the prompt behind it.
 
 ## Table of Contents
 
@@ -157,7 +157,16 @@ press **Test Connection**.
 1. Click into any LinkedIn text box — a comment, a message, a connection note or the post composer.
 2. Click the inline **✨ AI Reply** button, the floating **✨** button, or press `Alt+Shift+G`.
 3. Review the generated text in the modal. Edit it, **Regenerate** it, **Copy** it or **Insert** it.
-4. Post it yourself. The extension never submits content on your behalf.
+4. On a Catch-up card, press **Insert** to open LinkedIn's composer and type the greeting for
+   you. On every other surface, **Insert** writes into the box. Nothing is sent or posted until
+   you press LinkedIn's own Send/Post button yourself.
+
+For a Catch-up card, the extra **AI Wish** button appears next to LinkedIn's own
+"Say happy birthday" / "Say congrats" action. See [Catch-up wishes](#catch-up-wishes).
+
+Opening a conversation that still has unread messages also prepares one reply in the review
+dialog automatically. Nothing is written or sent until you press **Insert** and then **Send**
+yourself. See [Unread Auto-Draft](#unread-auto-draft).
 
 ```text
 Alt+Shift+G  →  generate for the focused text box
@@ -172,10 +181,15 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 - **Per-provider credentials**: a separate key, model and base URL for each provider, so switching models never means re-entering a key
 - **Works on every composer**: feed comments, newsletter/article comments, LinkedIn messages and InMail, connection-request notes, "Catch up" greetings, the post composer and any other editable box
 - **Surface-aware prompts**: a public comment, a chat message, a 300-character invite note and a structured post are written differently on purpose
-- **Inline buttons**: one correctly placed button per surface, labelled `AI Reply`, `AI Note`, `AI Greeting` or `AI Draft`
+- **Inline buttons**: one correctly placed button per surface, labelled `AI Reply`, `AI Note`, `AI Wish`, `AI Greeting` or `AI Draft`
 - **Floating quick button**: a small ✨ button follows the text box you are typing in, and stays hidden when that box already has an inline button
 - **Keyboard shortcut**: `Alt+Shift+G` for the focused text box, with an `Alt+G` fallback and a remap option at `chrome://extensions/shortcuts`
-- **Review before posting**: edit, regenerate, copy or insert from the modal; nothing is auto-submitted
+- **Review before every action**: edit, regenerate, copy or insert from the modal; the extension never clicks **Send**, **Post** or **Like**, and every step stops for your approval
+- **Unread auto-draft**: opening a conversation that still has unread messages reads the last messages and generates one reply for review; nothing is written or sent until you approve Insert and press Send
+- **Catch-up wishes**: every Catch-up card gets an `AI Wish` button; the greeting includes the person's first name and occasion, and approval opens the verified composer, types it slowly, and stops
+- **Human-paced insertion**: character-by-character typing, random pauses after punctuation and every few words, and a recipient-name check before the first character
+- **Manual send**: after Insert, review the text in LinkedIn's own message or comment box and press Send/Post yourself
+- **Comment hand-off**: Catch-up cards that link to a post expose **Open their post to leave a comment**, where the normal `AI Reply` and **Insert** flow applies
 - **Grounded context chain**: your draft → selected page text → the nearest prose block, never the whole feed
 - **Announcement awareness**: posts about a new role, promotion, anniversary or graduation get a congratulation prompt instead of generic commentary
 - **Recipient @mentions**: generated comments, messages and notes are prefixed with the person's `@mention` — display name or profile username — so the reply actually tags the author or recipient
@@ -206,9 +220,9 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 | --- | --- | --- | --- |
 | Post comments | `AI Reply` | A comment replying to the post | Post text, author name |
 | Newsletter / article comments | `AI Reply` | A comment on the article | Article text and the comment area |
-| Messages / InMail | `AI Reply` | The next message in the thread | Last messages in the conversation, recipient name |
+| Messages / InMail | `AI Reply` | The next message in the thread; a dedicated button in the chat footer and a fixed trigger on Messaging | Last messages in the conversation, recipient name |
 | Connection notes | `AI Note` | A personalised invite note (LinkedIn's 300-character cap is enforced) | Profile name and headline |
-| Catch up (birthday, work anniversary, new job, education) | `AI Greeting` | A short congratulations message | Card/dialog copy and the occasion |
+| Catch up (birthday, work anniversary, new job, education) | `AI Wish` | A short greeting that starts with the person's first name; **Insert** types it into the verified composer and stops | Card copy, the person's name and the occasion |
 | Post composer | `AI Draft` | A post draft | The notes/topic you typed in the box |
 | Any other text box | `AI Reply` | Ready-to-use text | Whatever you typed, else the surrounding block |
 
@@ -373,7 +387,8 @@ the selected provider (every other provider also gets an empty entry):
   "defaultAction": "insert",
   "rateLimit": 50,
   "stealthMode": true,
-  "floatingButton": true
+  "floatingButton": true,
+  "autoDraftUnread": true
 }
 ```
 
@@ -437,15 +452,17 @@ console.
 | --- | --- | --- |
 | **Congratulate a new role** | Comment on an announcement post, press `Alt+Shift+G` | A grounded 1–2 sentence congratulations that names the role or company |
 | **Reply to a technical post** | Click **AI Reply** under the post | A specific reaction or insight, with no "Great post!" filler |
-| **Follow up in a DM** | Open the conversation, focus the message box | A conversational next message that continues the thread |
+| **Follow up in a DM** | Open an unread conversation, or focus the message box and press `Alt+Shift+G` | A reviewable draft; press Insert, then Send yourself |
 | **Send a connection note** | Open **Connect → Add a note** | A warm note inside LinkedIn's 300-character limit |
 | **Draft a post from notes** | Focus the post composer and type a topic | A structured draft with a strong first line and short paragraphs |
 | **Answer a newsletter** | Comment on the article | A reply grounded in the article and comment area |
-| **Say happy birthday** | Open the Catch-up card | A short personal congratulations that mentions the occasion |
+| **Say happy birthday** | Open the Catch-up card, click **AI Wish**, then **Insert** | A greeting that starts with the person's name, typed slowly into LinkedIn's composer; you press Send |
+| **Congratulate an anniversary** | Click **AI Wish** on a work-anniversary card | A name-aware anniversary message, typed into the composer for your review |
+| **Leave a comment on their post** | Open the card's post, click **AI Reply**, then **Insert** | A grounded comment that tags the author with `@Name`; you press Post |
 | **Use an unknown layout** | Select the source text, then press `Alt+G` | A reply grounded in the selection, no scraping required |
 
-Every result lands in the modal first. The extension never clicks **Post**, **Send** or
-**Comment** for you.
+Every result lands in the modal first. **Insert** is the only button that writes text into LinkedIn;
+**Send**, **Post** and **Like** are always your own clicks.
 
 ---
 
@@ -572,13 +589,60 @@ The modal shows the generated text with the current tone and character budget. F
 
 | Action | What happens |
 | --- | --- |
-| **Insert** | Writes into the composer the request came from and verifies the text landed |
+| **Insert** | Writes into the composer the request came from and verifies the text landed. For a Catch-up greeting it first opens the verified LinkedIn composer and types slowly; it stops without sending. |
 | **Copy** | Copies to the clipboard and closes the modal |
 | **Regenerate** | Re-runs the same request with the same context for a different take |
 | **Close / ×** | Discards the result; nothing is written |
 
 **Default action** controls whether the primary path is auto-insert or manual copy. Either way,
-the modal appears first — the setting changes the emphasis, not the review step.
+the modal appears first — the setting changes the emphasis, not the review step. Nothing is sent,
+posted or liked from the modal; those clicks are always yours.
+
+### Messaging Trigger
+
+On the **Messaging** page (or with a chat overlay open), a dedicated **AI Reply** button appears in
+the chat footer, next to the conversation's own controls. A fixed **AI Reply** button also sits at
+the bottom-right of the page as a fallback, so there is always a trigger even if LinkedIn restyles
+the chat window.
+
+1. Open a conversation and click **AI Reply**.
+2. The extension reads the recent messages in that conversation, generates a reply, and opens the
+   review dialog. The reply is prefixed with the sender's `@mention` by default.
+3. Review/edit it, press **Insert**, then press **Send** yourself.
+
+The fixed button is independent of the class names LinkedIn uses: it locates the editor by the
+conversation's **Send** control and placeholders, so a renamed chat layout still gets a reply. If
+no composer can be found, the page console logs `[Messaging]` diagnostics and the toast asks you to
+click inside the message box and try again.
+
+The `@mention` uses **Mention Format** in **Full Settings → Behavior Settings**:
+**Display name** (`@Dashrath yadav`, the default, matching LinkedIn's mention picker) or
+**Profile username** (`@dashrath-yadav`). Turn **Tag the recipient with @username** off to stop
+tagging messages.
+
+### Unread Auto-Draft
+
+Open the **Messaging** page (or a chat overlay) and click a conversation that still shows unread
+messages. The extension reads the last messages, generates one reply, and opens the review dialog.
+Nothing is written or sent yet.
+
+The approval chain is deliberately step-by-step:
+
+1. **Automatic** — the last messages are read and one reply is generated.
+2. **You approve Insert** — the reviewed text is written into the message box.
+3. **You press Send** — the message leaves only after your own click. The extension never presses
+   Send for a message draft.
+
+- **Unread only**: read threads are left alone.
+- **One draft per conversation**: re-opening the same thread does not generate another draft. A
+  later unread message in that thread can be drafted again.
+- **No auto-insert**: the text stays in the review dialog until you press **Insert**; closing it
+  discards the draft without touching the message box.
+- **Never overwrites you**: if the message box already has text, auto-draft skips the thread.
+- **No Send**: the extension never clicks Send; you press it yourself.
+- **One request**: each auto-draft counts towards the daily limit.
+- **Toggle**: **Full Settings → Behavior Settings → Auto-draft unread messages**. It is on by
+  default and uses one provider request per unread conversation you open.
 
 ### Recipient Mentions
 
@@ -630,6 +694,48 @@ The mention is generated as text. If LinkedIn's editor does not convert it into 
 on its own, type `@` once in the text box and pick the person from the picker; your text stays
 where it is. Connection notes do not have a mention picker, so there the tag is text only.
 
+### Catch-up wishes
+
+Open **My Network → Catch up** (`/mynetwork/catch-up/`). Every birthday, work anniversary, job
+change and education card gets an **✨ AI Wish** button next to LinkedIn's own action.
+
+1. Click **AI Wish** on a card.
+2. The review modal appears with a greeting that starts with the person's first name and names the
+   occasion, for example:
+   ```text
+   Amarinder, wishing you a very happy birthday! Hope your day is as wonderful as you are.
+   ```
+   Edit it if you want. **Regenerate** asks the provider for another take; if the provider is not
+   configured or the request fails, a simple template built from the card is shown instead.
+3. Press **Insert**. The extension:
+   - scrolls to the card and opens LinkedIn's own **Say happy birthday** / **Say congrats** action
+   - verifies that the open conversation or dialog actually names that person before typing
+   - clears LinkedIn's prefilled suggestion and types the approved text one character at a time
+   - **stops** with the text in LinkedIn's composer. You review it in place and press Send yourself
+4. If the card links to a post, a **Comment on post** link appears next to `AI Wish`, and the modal
+   also shows **Open their post to leave a comment**. On the post, use the normal **AI Reply**
+   button and **Insert**; you press Post yourself.
+
+The flow is deliberately slow and one card at a time: the card is scrolled into view, the action is
+hovered before it is clicked, and the text arrives with random pauses after punctuation and every
+few words. It is not a bulk job and there is no scheduler or queue.
+
+Safety rules built into the flow:
+
+- **Name check first**: if the opened conversation cannot be proven to belong to the card's person,
+  nothing is typed. The error says so instead of typing into the wrong chat.
+- **No auto-submit**: the extension never clicks Send, Post or Like. Every action stops with the
+  reviewed text in the composer.
+- **Already answered**: cards that already say **Message sent** do not get an `AI Wish` button.
+- **Template fallback**: a provider error does not block the feature; a name-aware template is
+  offered for review instead.
+
+### Comments and messages
+
+For a comment, a message, a connection note or a post draft, **Insert** writes the reviewed text
+into LinkedIn's own text box and verifies it landed. Review it in place; press **Post** or **Send**
+yourself when you are happy with it. The extension never clicks those buttons.
+
 ### Popup
 
 Click the extension icon to see:
@@ -637,6 +743,9 @@ Click the extension icon to see:
 - today's usage and the configured daily limit, with a progress bar
 - the provider and model currently answering
 - a quick tone selector that saves immediately
+- **Page Status**, which confirms whether the content script is running on the active LinkedIn tab
+  (and specifically in Messaging). If it reports that the content script is not running, set
+  **Site access → On all sites** for the extension.
 
 ### Full Settings
 
@@ -663,6 +772,7 @@ usage, the reset time, a manual counter reset and a **Test Connection** button.
 | `rateLimit` | number | `50` | 1–10,000 (options input caps at 1,000) | Daily request limit |
 | `stealthMode` | boolean | `true` | `true` / `false` | Word-chunked typing vs an instant write |
 | `floatingButton` | boolean | `true` | `true` / `false` | Show the ✨ button on the focused text box |
+| `autoDraftUnread` | boolean | `true` | `true` / `false` | Generate a reviewable draft when an unread conversation is opened |
 | `mentionRecipient` | boolean | `true` | `true` / `false` | Prefix generated text with the recipient's @mention |
 | `mentionStyle` | string | `"name"` | `name` \| `username` | `@Priya Sharma` or `@priya-sharma` |
 
@@ -693,6 +803,7 @@ Settings are validated before they are written. Invalid values throw instead of 
 - `defaultAction` must be `insert` or `copy`
 - `maxLength` must be between 100 and 1000
 - `rateLimit` must be between 1 and 10,000
+- `autoDraftUnread` must be `true` or `false`
 - a non-empty legacy `apiKey` must be at least 10 characters
 - provider objects must contain string `apiKey`, `model` and `baseUrl` values when those fields
   are present
@@ -712,8 +823,10 @@ Settings are validated before they are written. Invalid values throw instead of 
   context, your draft when present, the surface, the tone and the character budget.
 - **No post history stored**: scraped post text, prompts and replies are not persisted by the
   extension. They exist in memory for the request and in the service worker console log.
-- **Review first**: generated text is shown in a modal. The extension never submits a comment,
-  message, connection request or post.
+- **Review first**: generated text is shown in a modal. Unread auto-drafts only prepare text for that
+  dialog; nothing is written into the message box until you press **Insert**. **Insert** writes the
+  text and stops; **Copy** and **Regenerate** never write anything. The extension never clicks
+  **Send**, **Post** or **Like**.
 - **No remote code**: the extension ships its own bundles. It does not load scripts, styles or
   modules from a remote origin.
 - **Narrow host access**: LinkedIn, the built-in provider hosts and loopback HTTP hosts are
@@ -729,9 +842,14 @@ first.
 
 ### Responsible use
 
-This is a writing assistant, not an automation bot. It does not scrape profiles in bulk, send
-connection requests, post content or run on a schedule. You remain responsible for LinkedIn's
-terms, your provider's terms and the accuracy of anything you publish.
+This is a writing assistant that never clicks Send, Post or Like. It does not run on a schedule,
+scrape profiles in bulk, or send connection requests. Opening an unread conversation may make one
+provider request to prepare an unsent draft for review; turn **Auto-draft unread messages** off if
+you do not want that. Catch-up greetings and comments are typed at a human pace and left in
+LinkedIn's own composer; that is a usability choice, not a guarantee about how LinkedIn detects
+activity. Automated interaction can still conflict with LinkedIn's User Agreement and lead to
+restrictions. You remain responsible for LinkedIn's terms, your provider's terms and the accuracy
+of anything you publish.
 
 ---
 
@@ -788,8 +906,11 @@ ai-assistant-reply/
 │   │   └── index.ts            # Settings, messages, composer and provider types
 │   └── utils/
 │       ├── api.ts              # Prompt builder + Gemini/Anthropic/OpenAI-compatible callers
+│       ├── autoDraft.ts        # Watches unread conversations and prepares a reviewable draft
 │       ├── composers.ts        # Finds and classifies every text box, collects context
 │       ├── dom.ts              # LinkedIn DOM selectors and post extraction
+│       ├── catchup.ts          # Catch-up card scanner, recipient check and wish send
+│       ├── human.ts            # Human-paced scroll, hover, typing and pauses
 │       ├── providers.ts        # Provider registry: models, base URLs, key links
 │       ├── rateLimit.ts        # Daily counter, reset window and remaining usage
 │       ├── storage.ts          # chrome.storage helpers and settings migration
@@ -945,6 +1066,22 @@ the provider, including:
 - the output rules forbid invented names, companies, dates and numbers
 - the provider request bodies match Gemini, Anthropic and OpenAI-compatible shapes
 
+### Catch-up Demo Fixture
+
+`demo/mynetwork/catch-up/all/index.html` is a LinkedIn-shaped page with a birthday card, a work
+anniversary, a job change and a comment box. It stubs the provider and LinkedIn's Send/Post
+actions, so the whole approval and typing flow can be exercised without touching a real account.
+
+```bash
+npm run build
+python -m http.server 8123
+```
+
+Open `http://127.0.0.1:8123/demo/mynetwork/catch-up/all/`. The page loads `dist/contentScript.js`
+and injects the same `AI Wish` and `Comment on post` controls. This is the fixture used to verify
+the recipient check, the human-paced typing into the composer, and that Send/Post are never
+clicked automatically.
+
 ### Manual Testing Checklist
 
 #### Setup Checklist
@@ -996,6 +1133,48 @@ the provider, including:
 - [ ] Cancel closes the modal without writing anything
 - [ ] Insert works after LinkedIn re-renders the composer
 
+#### Messaging Trigger
+
+- [ ] The fixed **AI Reply** button appears at the bottom-right of the Messaging page
+- [ ] An inline **AI Reply** button appears in the open chat footer
+- [ ] Clicking either reads the recent messages and opens the review dialog
+- [ ] The generated reply is prefixed with the sender's `@mention`
+- [ ] **Insert** writes into the chat box and the extension never presses Send
+- [ ] The popup's **Page Status** says **Ready in Messaging**
+- [ ] A restyled chat window with no `msg-*` classes still gets a trigger (Send-button fallback)
+
+#### Unread Auto-Draft
+
+- [ ] Opening an unread conversation opens the review dialog with one reply
+- [ ] Nothing is written into the message box before **Insert** is pressed
+- [ ] **Insert** writes the reviewed text into the message box
+- [ ] The extension never presses Send; the user sends the message
+- [ ] A read conversation does not trigger a draft
+- [ ] Re-opening the same unread thread does not generate another draft
+- [ ] A message box that already has text is left alone
+- [ ] Turning **Auto-draft unread messages** off stops new drafts
+- [ ] A provider or rate-limit error shows one toast and leaves the box empty
+
+#### Catch-up & Manual Sending
+
+- [ ] `AI Wish` appears next to every un-answered Catch-up card
+- [ ] Clicking it opens the review modal with the person's first name in the greeting
+- [ ] **Insert** opens the right conversation and types the greeting slowly
+- [ ] No text is typed when the opened conversation does not name the card's person
+- [ ] The extension never clicks Send, Post or Like
+- [ ] After Insert, the user presses Send; the card changes to **Message sent**
+- [ ] A card that already says **Message sent** has no `AI Wish` button
+- [ ] A card with a post link shows **Comment on post** and the modal's post link
+- [ ] Each AI Wish is a single card; there is no queue and no automatic next card
+- [ ] A re-rendered composer reports that nothing was typed instead of using another box
+
+#### Comments
+
+- [ ] **Insert** writes the reviewed comment into the box and stops
+- [ ] The extension never presses Post; the user presses it
+- [ ] The mention is visible in the comment text
+- [ ] Copy leaves the comment box untouched
+
 #### Usage Tracking
 
 - [ ] Usage count increments
@@ -1019,7 +1198,11 @@ the provider, including:
 3. Click a button and test reply generation
 4. Try different tones and verify results
 5. Test copy and insert on a comment, a DM and a connection note
-6. Verify the usage counter updates in the popup
+6. Open **My Network → Catch up**, click **AI Wish** on a card, and verify the greeting names the
+   person and the occasion
+7. Approve one wish with **Insert** and watch the greeting type into LinkedIn's composer; press
+   Send yourself and confirm the card changes to **Message sent**
+8. Verify the usage counter updates in the popup
 
 ---
 
@@ -1084,6 +1267,34 @@ This means the content script is not running in that tab. Check in this order:
 If the logs are missing entirely, the script was not injected — re-load the unpacked `dist`
 folder. If the logs appear but `buttons added` is 0 on a page with a text box, send both log
 lines along with the page you are on: the `Scan:` line says exactly what was skipped and why.
+
+#### Issue: no AI Reply trigger in Messaging
+
+1. Open the extension popup while the Messaging tab is active. **Page Status** should say
+   **Ready in Messaging**. If it says the content script is not running, open
+   `chrome://extensions/` → the extension → **Details** → **Site access** and choose
+   **On all sites** (or add `https://www.linkedin.com`), then reload the extension and
+   hard-refresh LinkedIn.
+2. On the Messaging page, look for the inline **AI Reply** button in the chat footer and the fixed
+   **AI Reply** button at the bottom-right. The fixed button appears even before a thread is open.
+3. If the button is there but no composer is found, click inside the message box first and try
+   again. The page console logs a `[Messaging] AI Reply clicked but no chat composer was found`
+   entry listing every editable element it could see; include that log in a bug report.
+4. If neither button appears and the console has no
+   `[Content Script] LinkedIn AI Reply Assistant loaded` line, the content script is not injected.
+   Re-check **Site access** and that the unpacked `dist/` folder is the one loaded in Chrome.
+
+#### Issue: auto-draft does not appear for a conversation
+
+- Confirm **Auto-draft unread messages** is checked in **Full Settings → Behavior Settings**
+- The reply appears in the review dialog, not in the message box; press **Insert** to approve it
+- Only conversations that still have unread messages trigger it; a thread you already read is left
+  alone, and a message box that already contains text is never overwritten
+- Hard-refresh LinkedIn after rebuilding the extension
+- The page console logs `[AutoDraft] Unread conversation clicked` when an unread item is clicked and
+  `[AutoDraft] Unread conversation opened` when generation starts. If the first line is missing,
+  LinkedIn's unread marker was not recognised; use **AI Reply** on the message box and include that
+  console output in a bug report
 
 #### Issue: "Could not read the post text"
 
@@ -1559,8 +1770,9 @@ reload, and keep one unpacked build loaded at a time.
 
 It adds an AI writing button to LinkedIn composers. It reads the text around the composer, builds
 a surface-specific prompt, sends it to the AI provider you configured with your own key, and shows
-the result in a modal where you can edit, regenerate, copy or insert it. It never submits content
-for you.
+the result in a modal where you can edit, regenerate, copy or insert it. **Insert** writes the text
+into LinkedIn's own box and stops; the extension never clicks Send, Post or Like, so you always
+make the final click.
 
 </details>
 
@@ -1631,9 +1843,11 @@ the placeholder instead of the post.
 <details>
 <summary><strong>Does it work on newsletters, InMail and Catch-up cards?</strong></summary>
 
-Yes. Article/newsletter comment areas, messaging and InMail, connection notes, Catch-up greetings
-and the post composer each have their own surface instruction. See
-[Where It Works](#where-it-works).
+Yes. Article/newsletter comment areas, messaging and InMail, connection notes, Catch-up cards
+and the post composer each have their own surface instruction. Catch-up cards also get an
+**AI Wish** button that opens the verified composer and types the approved greeting for you;
+comments use the normal **Insert**. You press Send/Post yourself. See
+[Where It Works](#where-it-works) and [Catch-up wishes](#catch-up-wishes).
 
 </details>
 
@@ -1670,8 +1884,8 @@ extension model and is not supported.
 <details>
 <summary><strong>Does the extension post automatically?</strong></summary>
 
-**No.** There is no code path that clicks Post, Send, Comment or Connect. Insert only writes text
-into the editor; you still review and submit it.
+**No.** There is no code path that clicks Post, Send, Like, Comment or Connect. **Insert** only
+writes text into the editor; you still review and submit it.
 
 </details>
 
@@ -1726,6 +1940,25 @@ other provider names are trademarks of their respective owners.
 Release history and downloadable builds live on the
 [GitHub releases page](https://github.com/malikrajat/ai-assistant-reply/releases).
 
+### 1.3.0 — Catch-up wishes and manual sending
+
+- New **AI Wish** button on every My Network → Catch-up card (birthdays, work anniversaries, job
+  changes and education updates). The greeting starts with the person's first name and names the
+  occasion
+- **Insert** opens LinkedIn's own composer, verifies the recipient's name, clears the prefilled
+  suggestion and types the approved text slowly; it stops there and you press Send
+- Comments use the same **Insert** path: the reviewed text is written into the comment box and you
+  press Post
+- Human-paced typing with random inter-character delays, punctuation pauses and occasional
+  thinking pauses
+- Recipient verification before the first character
+- Local name-aware template fallback when the AI provider is unavailable
+- Catch-up cards that link to a post expose **Open their post to leave a comment**
+- Greetings are no longer `@mentioned`; the name is part of the sentence instead. A bare leading
+  name the model wrote is stripped so the `@mention` on comments is not duplicated
+- New `utils/human.ts` and `utils/catchup.ts` modules
+- README, tests and the demo fixture updated
+
 ### 1.2.3 — Redesigned-feed support
 
 - LinkedIn's redesigned feed dropped `data-urn`, `article` and the `feed-shared-*` class names and
@@ -1755,8 +1988,9 @@ Release history and downloadable builds live on the
 - Recipient detection no longer depends on LinkedIn's class names: the post actor block is
   matched through several selector families, and the profile link at the top of the post is used
   when the block was renamed
-- Generic (renamed) composers, connection notes and Catch-up greetings are tagged too, so a
-  restyled comment box can no longer silently produce an untagged reply
+- Generic (renamed) composers, connection notes, comments and messages are tagged too, so a
+  restyled comment box can no longer silently produce an untagged reply (greetings now put the
+  person's name in the sentence instead; see 1.3.0)
 - Names are validated before they become a mention: degree badges are stripped, duplicated
   screen-reader names are collapsed, and headlines/UI sentences are rejected instead of being
   turned into `@Add a note to your invitation`
@@ -1832,7 +2066,7 @@ This project is licensed under the MIT License.
 
 ## Statistics
 
-[![Version](https://img.shields.io/badge/version-1.2.3-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
 [![GitHub issues](https://img.shields.io/github/issues/malikrajat/ai-assistant-reply.svg)](https://github.com/malikrajat/ai-assistant-reply/issues)
 [![GitHub stars](https://img.shields.io/github/stars/malikrajat/ai-assistant-reply.svg?style=social)](https://github.com/malikrajat/ai-assistant-reply/stargazers)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/malikrajat/ai-assistant-reply)

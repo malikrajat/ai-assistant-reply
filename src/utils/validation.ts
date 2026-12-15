@@ -92,6 +92,14 @@ export function validateSettings(settings: Partial<UserSettings>): void {
     throw new Error("Floating button preference must be true or false");
   }
 
+  // Validate unread auto-draft preference
+  if (
+    settings.autoDraftUnread !== undefined &&
+    typeof settings.autoDraftUnread !== "boolean"
+  ) {
+    throw new Error("Auto-draft preference must be true or false");
+  }
+
   // Validate recipient mention preferences
   if (
     settings.mentionRecipient !== undefined &&
