@@ -49,6 +49,16 @@
   line-height: 1;
 }
 
+/* Messaging window trigger: sits inside each open chat window (form/footer or
+   header) and never requires the message box to be focused. */
+.ai-reply-msg-window {
+  margin: 4px 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 14px;
+  white-space: nowrap;
+}
+
 /* Floating quick button - follows the focused text box */
 .ai-reply-float-btn {
   position: fixed;

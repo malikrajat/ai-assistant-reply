@@ -184,12 +184,13 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 - **Inline buttons**: one correctly placed button per surface, labelled `AI Reply`, `AI Note`, `AI Wish`, `AI Greeting` or `AI Draft`
 - **Floating quick button**: a small ✨ button follows the text box you are typing in, and stays hidden when that box already has an inline button
 - **Keyboard shortcut**: `Alt+Shift+G` for the focused text box, with an `Alt+G` fallback and a remap option at `chrome://extensions/shortcuts`
-- **Review before every action**: edit, regenerate, copy or insert from the modal; the extension never clicks **Send**, **Post** or **Like**, and every step stops for your approval
+- **Review before every action**: edit, regenerate, copy or insert from the modal; the extension never clicks **Send** or **Post**, and every step stops for your approval (the one deliberate exception: a Catch-up post is liked after its wish is sent)
 - **Unread auto-draft**: opening a conversation that still has unread messages reads the last messages and generates one reply for review; nothing is written or sent until you approve Insert and press Send
-- **Catch-up wishes**: every Catch-up card gets an `AI Wish` button; the greeting includes the person's first name and occasion, and approval opens the verified composer, types it slowly, and stops
+- **Catch-up wishes**: every Catch-up card gets an `AI Wish` button; the greeting includes the person's first name and occasion, and approval opens the verified composer, types it slowly, and stops. After the message is sent, the Wish button disappears and the post is liked automatically.
+- **Catch-up reframe**: the message window opened from a Catch-up card gets its own AI button; it reframes LinkedIn's prefilled message and prefixes the person's `@mention`
 - **Human-paced insertion**: character-by-character typing, random pauses after punctuation and every few words, and a recipient-name check before the first character
 - **Manual send**: after Insert, review the text in LinkedIn's own message or comment box and press Send/Post yourself
-- **Comment hand-off**: Catch-up cards that link to a post expose **Open their post to leave a comment**, where the normal `AI Reply` and **Insert** flow applies
+- **Comment hand-off**: Catch-up cards with a post expose **AI Comment**; it opens the actual post, reads it, generates a tagged comment and writes it into the post's comment box (nothing is posted until you press Comment). The modal also keeps **Open their post to leave a comment** as a manual fallback.
 - **Grounded context chain**: your draft → selected page text → the nearest prose block, never the whole feed
 - **Announcement awareness**: posts about a new role, promotion, anniversary or graduation get a congratulation prompt instead of generic commentary
 - **Recipient @mentions**: generated comments, messages and notes are prefixed with the person's `@mention` — display name or profile username — so the reply actually tags the author or recipient
@@ -220,9 +221,9 @@ Alt+G        →  the same, when Alt+Shift is swallowed by a keyboard-layout swi
 | --- | --- | --- | --- |
 | Post comments | `AI Reply` | A comment replying to the post | Post text, author name |
 | Newsletter / article comments | `AI Reply` | A comment on the article | Article text and the comment area |
-| Messages / InMail | `AI Reply` | The next message in the thread; a dedicated button in the chat footer and a fixed trigger on Messaging | Last messages in the conversation, recipient name |
+| Messages / InMail | `AI Reply` | The next message in the thread; one button inside every open chat window (plus a fixed fallback on Messaging) and a mandatory `@mention` | Last messages in the conversation, recipient name and profile username |
 | Connection notes | `AI Note` | A personalised invite note (LinkedIn's 300-character cap is enforced) | Profile name and headline |
-| Catch up (birthday, work anniversary, new job, education) | `AI Wish` | A short greeting that starts with the person's first name; **Insert** types it into the verified composer and stops | Card copy, the person's name and the occasion |
+| Catch up (birthday, work anniversary, new job, education) | `AI Wish` | A short greeting that starts with the person's first name; **Insert** types it into the verified composer and stops. The opened prefilled message window gets its own reframe button that adds the `@mention`. | Card copy, the person's name, occasion and profile username |
 | Post composer | `AI Draft` | A post draft | The notes/topic you typed in the box |
 | Any other text box | `AI Reply` | Ready-to-use text | Whatever you typed, else the surrounding block |
 
@@ -595,30 +596,30 @@ The modal shows the generated text with the current tone and character budget. F
 | **Close / ×** | Discards the result; nothing is written |
 
 **Default action** controls whether the primary path is auto-insert or manual copy. Either way,
-the modal appears first — the setting changes the emphasis, not the review step. Nothing is sent,
-posted or liked from the modal; those clicks are always yours.
+the modal appears first — the setting changes the emphasis, not the review step. Nothing is sent
+or posted from the modal; those clicks are always yours.
 
 ### Messaging Trigger
 
-On the **Messaging** page (or with a chat overlay open), a dedicated **AI Reply** button appears in
-the chat footer, next to the conversation's own controls. A fixed **AI Reply** button also sits at
-the bottom-right of the page as a fallback, so there is always a trigger even if LinkedIn restyles
-the chat window.
+Every open conversation window — the Messaging page thread and each floating chat overlay — gets
+its own **AI Reply** button placed inside that window (message form/footer when present, otherwise
+the window header). A fixed **AI Reply** button also sits at the bottom-right on Messaging as a
+fallback. The triggers do not require the message box to be focused; clicking one reads the
+conversation history from its window directly.
 
-1. Open a conversation and click **AI Reply**.
+1. Open a conversation and click **AI Reply** inside that window (or the fixed fallback).
 2. The extension reads the recent messages in that conversation, generates a reply, and opens the
-   review dialog. The reply is prefixed with the sender's `@mention` by default.
-3. Review/edit it, press **Insert**, then press **Send** yourself.
+   review dialog. The reply always starts with the recipient's `@mention` — this is mandatory in
+   conversations even if tagging is turned off for other surfaces.
+3. Review/edit it, press **Insert**, then press **Send** yourself. At Insert time the live message
+   box is resolved inside the same window (and clicked open if LinkedIn rendered a placeholder).
 
-The fixed button is independent of the class names LinkedIn uses: it locates the editor by the
-conversation's **Send** control and placeholders, so a renamed chat layout still gets a reply. If
-no composer can be found, the page console logs `[Messaging]` diagnostics and the toast asks you to
-click inside the message box and try again.
+If no conversation window is open, the page console logs `[Messaging]` diagnostics and the toast
+asks you to open a chat and try again — never to refocus a message box.
 
 The `@mention` uses **Mention Format** in **Full Settings → Behavior Settings**:
 **Display name** (`@Dashrath yadav`, the default, matching LinkedIn's mention picker) or
-**Profile username** (`@dashrath-yadav`). Turn **Tag the recipient with @username** off to stop
-tagging messages.
+**Profile username** (`@dashrath-yadav`), read from the profile link in the conversation header.
 
 ### Unread Auto-Draft
 
@@ -675,7 +676,9 @@ trade-offs you mentioned.
   start of the editable box.
 - **Character budget**: the mention counts towards the limit, so the body is generated against
   the remaining budget — important for the 300-character connection-note cap.
-- **Turn it off**: uncheck **Tag the recipient with @username** in Behavior Settings.
+- **Turn it off**: uncheck **Tag the recipient with @username** in Behavior Settings. Conversation
+  replies and the Catch-up reframe/comment hand-offs keep the mention on regardless — the user
+  explicitly needs the recipient tagged there.
 
 Tag names and the resolved target are logged to the page console, so a missing tag can be traced
 without guessing. When nothing is found the log includes what the scraper inspected:
@@ -712,9 +715,19 @@ change and education card gets an **✨ AI Wish** button next to LinkedIn's own 
    - verifies that the open conversation or dialog actually names that person before typing
    - clears LinkedIn's prefilled suggestion and types the approved text one character at a time
    - **stops** with the text in LinkedIn's composer. You review it in place and press Send yourself
-4. If the card links to a post, a **Comment on post** link appears next to `AI Wish`, and the modal
-   also shows **Open their post to leave a comment**. On the post, use the normal **AI Reply**
-   button and **Insert**; you press Post yourself.
+4. **Reframe the prefilled window**: when LinkedIn's own Catch-up action opens a message window
+   with a prefilled suggestion (for example `Congrats on starting your new role at …`), the window
+   gets its own AI button. Clicking it reframes the existing message instead of writing from
+   scratch and prefixes the recipient's `@mention` (profile username when available, according to
+   **Mention Format**). **Insert** replaces the prefilled text in that window for you to review.
+5. **After sending**: once the message is sent, the `AI Wish` button is removed automatically and
+   the card's post/update is liked for you (skipped if it was already liked). The extension still
+   never presses Send or Post.
+6. If the card links to a post, an **AI Comment** button appears next to `AI Wish`. Clicking it
+   opens the actual post in the same tab, reads it, generates a comment tagged with the person's
+   `@mention`, and writes it straight into the post's comment box. You review it there and press
+   LinkedIn's Comment/Post button yourself — no copy/paste step. The modal also keeps **Open their
+   post to leave a comment** as a manual fallback.
 
 The flow is deliberately slow and one card at a time: the card is scrolled into view, the action is
 hovered before it is clicked, and the text arrives with random pauses after punctuation and every
@@ -724,9 +737,11 @@ Safety rules built into the flow:
 
 - **Name check first**: if the opened conversation cannot be proven to belong to the card's person,
   nothing is typed. The error says so instead of typing into the wrong chat.
-- **No auto-submit**: the extension never clicks Send, Post or Like. Every action stops with the
-  reviewed text in the composer.
-- **Already answered**: cards that already say **Message sent** do not get an `AI Wish` button.
+- **No auto-submit**: the extension never clicks Send or Post. Every action stops with the
+  reviewed text in the composer/comment box. The only automatic LinkedIn click is the card's Like
+  control after a Catch-up message is sent.
+- **Already answered**: cards that already say **Message sent** do not get an `AI Wish` button;
+  any leftover Wish button is removed.
 - **Template fallback**: a provider error does not block the feature; a name-aware template is
   offered for review instead.
 
@@ -825,8 +840,10 @@ Settings are validated before they are written. Invalid values throw instead of 
   extension. They exist in memory for the request and in the service worker console log.
 - **Review first**: generated text is shown in a modal. Unread auto-drafts only prepare text for that
   dialog; nothing is written into the message box until you press **Insert**. **Insert** writes the
-  text and stops; **Copy** and **Regenerate** never write anything. The extension never clicks
-  **Send**, **Post** or **Like**.
+  text and stops; **Copy** and **Regenerate** never write anything. The **AI Comment** hand-off
+  writes its generated comment directly into the post's comment box for review. The extension never
+  clicks **Send** or **Post**; the only automatic LinkedIn click is liking a Catch-up card's post
+  after its message has been sent (skipped when already liked).
 - **No remote code**: the extension ships its own bundles. It does not load scripts, styles or
   modules from a remote origin.
 - **Narrow host access**: LinkedIn, the built-in provider hosts and loopback HTTP hosts are
@@ -842,7 +859,8 @@ first.
 
 ### Responsible use
 
-This is a writing assistant that never clicks Send, Post or Like. It does not run on a schedule,
+This is a writing assistant that never clicks Send or Post; it only likes a Catch-up post after you
+send its Catch-up message (and skips already-liked posts). It does not run on a schedule,
 scrape profiles in bulk, or send connection requests. Opening an unread conversation may make one
 provider request to prepare an unsent draft for review; turn **Auto-draft unread messages** off if
 you do not want that. Catch-up greetings and comments are typed at a human pace and left in
@@ -1161,10 +1179,12 @@ clicked automatically.
 - [ ] Clicking it opens the review modal with the person's first name in the greeting
 - [ ] **Insert** opens the right conversation and types the greeting slowly
 - [ ] No text is typed when the opened conversation does not name the card's person
-- [ ] The extension never clicks Send, Post or Like
+- [ ] The extension never clicks Send or Post; it only auto-likes a Catch-up post after the message is sent
 - [ ] After Insert, the user presses Send; the card changes to **Message sent**
 - [ ] A card that already says **Message sent** has no `AI Wish` button
-- [ ] A card with a post link shows **Comment on post** and the modal's post link
+- [ ] A card with a post link shows **AI Comment**; it opens the post and writes a tagged AI comment into the comment box
+- [ ] The Catch-up message window's reframe button rewrites the prefilled text with the recipient's `@mention`
+- [ ] After sending, the Wish button disappears and the post is liked automatically
 - [ ] Each AI Wish is a single card; there is no queue and no automatic next card
 - [ ] A re-rendered composer reports that nothing was typed instead of using another box
 
@@ -1545,7 +1565,7 @@ when extending or debugging it.
 
 | Direction | Type | Payload | Purpose |
 | --- | --- | --- | --- |
-| Content → service worker | `GENERATE_REPLY` | `{ postText, authorName?, surface?, mode?, recipientName?, mention?, draft? }` | Request a reply for a composer |
+| Content → service worker | `GENERATE_REPLY` | `{ postText, authorName?, surface?, mode?, recipientName?, mention?, requireMention?, draft? }` | Request a reply for a composer (`mode: "reframe"` rewrites a prefilled Catch-up message) |
 | Content → service worker | `GET_SETTINGS` | `{}` | Load settings on boot |
 | Service worker → content | `GenerateReplyResponse` | `{ success, reply?, error?, usageCount?, rateLimitReached? }` | Result of a generation |
 | Service worker → content | `SETTINGS_RESPONSE` | `{ settings }` | Current normalized settings |

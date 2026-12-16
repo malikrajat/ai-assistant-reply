@@ -15,12 +15,16 @@ import {
   findComposers,
   findComposerToolbar,
   findMessageComposer,
+  findMessageComposerInScope,
+  findMessageWindows,
   getComposerContext,
   getEditableText,
   getFocusedComposer,
+  getMessageWindowContext,
   getSurfaceLimit,
   hasButtonInjected,
   insertTextIntoComposer,
+  isEditableComposerElement,
   openCommentEditor,
 } from "./utils/composers.js";
 import {
@@ -31,16 +35,24 @@ import {
   GenerateReplyResponse,
   UserSettings,
 } from "./types/index.js";
-import { firstNameOf, formatMention, surfaceSupportsMention } from "./utils/mentions.js";
 import {
+  firstNameOf,
+  formatMention,
+  surfaceSupportsMention,
+  usernameFromProfileUrl,
+} from "./utils/mentions.js";
+import {
+  autoLikeCatchupCard,
   buildGreetingContext,
   findCatchupCardByName,
   findCatchupCards,
+  isCatchupGreetingDraft,
   isCatchupPage,
   isNativeAction,
   openWishComposer,
   templateGreeting,
   typeWishDraft,
+  watchWishComposerSend,
   type CatchupCard,
 } from "./utils/catchup.js";
 import { cleanupText } from "./utils/text.js";
@@ -49,6 +61,14 @@ import {
   setupAutoDraftWatcher,
   type UnreadThreadOpen,
 } from "./utils/autoDraft.js";
+import {
+  clearPendingCatchupComment,
+  peekPendingCatchupComment,
+  PENDING_COMMENT_TTL,
+  savePendingCatchupComment,
+  type PendingCatchupComment,
+} from "./utils/pendingComment.js";
+import { SELECTORS } from "./utils/dom.js";
 
 console.log("[Content Script] LinkedIn AI Reply Assistant loaded");
 
@@ -99,6 +119,22 @@ let messagingFixedButton: HTMLButtonElement | null = null;
 let messagingScanTimer: number | null = null;
 let lastMessagingLog = "";
 
+// Catch-up actions: remember which card's native/reframe composer was opened,
+// and which cards need auto-liking once their message is actually sent.
+interface PendingCatchupAction {
+  name?: string;
+  profileUrl?: string;
+  event?: CatchupCard["event"];
+  at: number;
+}
+let pendingCatchupAction: PendingCatchupAction | null = null;
+const armedCatchupCards = new Map<string, CatchupCard>();
+const autoLikedCatchupCards = new Set<string>();
+
+// Hand-off from a Catch-up card's "AI Comment" button to the post page.
+let pendingCommentBusy = false;
+let lastPendingCommentCheckAt = 0;
+
 /**
  * Initialize the content script
  */
@@ -112,6 +148,8 @@ function init(): void {
   setupShortcutListener();
   setupMessagingTrigger();
   setupAutoDraft();
+  setupCatchupTracking();
+  setupPendingCommentHandoff();
   watchSettings();
 
   console.log("[Content Script] Initialization complete");
@@ -122,9 +160,26 @@ function init(): void {
  */
 function injectButtons(): void {
   const composers = findComposers();
+  const messageWindows = findMessageWindows();
   let injectedCount = 0;
 
   composers.forEach((composer) => {
+    // Messaging composers (including restyled chat windows) get one
+    // window-level trigger each (see ensureMessageWindowButtons). Skipping them
+    // here avoids duplicates and keeps the trigger focus-independent.
+    if (
+      composer.surface === "message" ||
+      messageWindows.some(
+        (win) =>
+          win.root === composer.element ||
+          win.root.contains(composer.element) ||
+          win.root === composer.container ||
+          win.root.contains(composer.container)
+      )
+    ) {
+      return;
+    }
+
     if (alreadyHasButton(composer.container)) {
       return;
     }
@@ -198,6 +253,8 @@ function injectButtons(): void {
   console.log(`[Content Script] Scan: ${describeEditables()}`);
 
   injectCatchupButtons();
+  ensureMessageWindowButtons(messageWindows);
+  void maybeRunPendingCatchupComment();
 }
 
 /**
@@ -208,6 +265,10 @@ function injectButtons(): void {
  */
 function injectCatchupButtons(): void {
   if (!isCatchupPage()) return;
+
+  // Check sent cards before the scan throttle so a message that was just sent
+  // is finalised (Wish button removed, post liked) even if a recent scan ran.
+  processArmedCatchupCards();
 
   const now = Date.now();
   if (now - lastCatchupScanAt < 500) return;
@@ -253,12 +314,23 @@ function injectCatchupButtons(): void {
     // open, so remove our wish button instead of leaving a dead control behind.
     if (card.messageSent || card.element.dataset.aiCatchupSent === "1") {
       existingButton?.remove();
+      if (armedCatchupCards.has(card.name)) {
+        void finalizeCatchupSent(card);
+      }
     }
 
-    const parent = card.actionButton.parentElement;
+    const rawParent = card.actionButton.parentElement;
+    const parent =
+      rawParent && rawParent.matches("button, a, [role='button']")
+        ? rawParent.parentElement || rawParent
+        : rawParent;
     if (!parent) continue;
 
-    if (!card.messageSent && card.element.dataset.aiCatchupSent !== "1" && !existingButton) {
+    if (
+      !card.messageSent &&
+      card.element.dataset.aiCatchupSent !== "1" &&
+      !existingButton
+    ) {
       try {
         const button = createButton("AI Wish");
         button.classList.add("ai-reply-catchup-btn");
@@ -274,6 +346,13 @@ function injectCatchupButtons(): void {
           event.stopPropagation();
           // The card may have been rebuilt since the button was injected.
           const liveCard = findCatchupCardByName(card.name) || card;
+          armCatchupCard(liveCard);
+          pendingCatchupAction = {
+            name: liveCard.name,
+            profileUrl: liveCard.profileUrl,
+            event: liveCard.event,
+            at: Date.now(),
+          };
           void handleCatchupWish(liveCard, button);
         });
 
@@ -284,30 +363,281 @@ function injectCatchupButtons(): void {
       }
     }
 
-    // A second, plain link for the "then comment on their post" half of the
-    // workflow. It stays available after the wish is sent.
-    if (card.postUrl && !card.element.querySelector(".ai-reply-catchup-link")) {
+    // "AI Comment" goes to the actual post and generates a tagged comment
+    // straight into LinkedIn's comment box - no copy/paste step. It stays
+    // available after the wish is sent.
+    if (
+      card.postUrl &&
+      !card.element.querySelector(".ai-reply-catchup-comment-btn")
+    ) {
       try {
-        const link = document.createElement("a");
-        link.className = "ai-reply-catchup-link";
-        link.href = card.postUrl;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "Comment on post";
-        link.title =
-          "Open the post, then use AI Reply and Insert to comment yourself";
+        const commentButton = createButton("AI Comment");
+        commentButton.classList.add("ai-reply-catchup-comment-btn");
+        commentButton.dataset.aiCatchupName = card.name;
+        commentButton.title = `Open ${card.name}'s post and write an AI comment in the comment box`;
+        commentButton.setAttribute(
+          "aria-label",
+          `Open the post by ${card.name} and draft an AI comment`
+        );
+
+        commentButton.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const liveCard = findCatchupCardByName(card.name) || card;
+          void startCatchupComment(liveCard);
+        });
+
         const anchor =
           parent.querySelector(".ai-reply-catchup-btn") || card.actionButton;
-        parent.insertBefore(link, anchor.nextSibling);
+        const anchorParent =
+          anchor.parentElement && anchor.parentElement !== card.element
+            ? anchor.parentElement
+            : parent;
+        anchorParent.insertBefore(commentButton, anchor.nextSibling);
         added++;
       } catch (error) {
-        console.error("[Content Script] Could not add a post comment link:", error);
+        console.error("[Content Script] Could not add an AI Comment button:", error);
       }
     }
   }
 
   if (added > 0) {
     console.log(`[Content Script] Catch-up controls added: ${added}/${cards.length}`);
+  }
+}
+
+/**
+ * Remembers a Catch-up card whose message composer was just opened/sent from,
+ * so the Wish button can disappear and the post can be liked after sending.
+ */
+function armCatchupCard(card: CatchupCard): void {
+  if (!card.name) return;
+  armedCatchupCards.set(card.name, card);
+}
+
+function processArmedCatchupCards(): void {
+  if (!isCatchupPage() || armedCatchupCards.size === 0) return;
+
+  for (const [name, card] of Array.from(armedCatchupCards.entries())) {
+    const live = findCatchupCardByName(name) || card;
+    const element = live.element?.isConnected ? live.element : card.element;
+    if (!element || !element.isConnected) {
+      armedCatchupCards.delete(name);
+      continue;
+    }
+
+    const text = cleanupText(element.innerText || element.textContent || "");
+    const actionText = (
+      live.actionButton?.getAttribute("aria-label") ||
+      live.actionButton?.textContent ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const sent =
+      live.messageSent ||
+      element.dataset.aiCatchupSent === "1" ||
+      /\bmessages?\s+sent\b/i.test(text) ||
+      /^(?:message\s+)?sent$/i.test(actionText);
+
+    if (sent) {
+      void finalizeCatchupSent(live);
+    }
+  }
+}
+
+/**
+ * Called once a Catch-up message has been submitted: removes the Wish button
+ * and likes the post/update if it is not already liked.
+ */
+async function finalizeCatchupSent(card: CatchupCard): Promise<void> {
+  armedCatchupCards.delete(card.name);
+
+  const fresh = findCatchupCardByName(card.name);
+  const liveCard =
+    fresh && fresh.element?.isConnected
+      ? fresh
+      : card;
+  const element = liveCard.element;
+  if (element) {
+    element.dataset.aiCatchupSent = "1";
+    element
+      .querySelectorAll<HTMLElement>(".ai-reply-catchup-btn")
+      .forEach((button) => button.remove());
+  }
+
+  // Remove any copy of the Wish button left on a re-rendered card.
+  document
+    .querySelectorAll<HTMLElement>(".ai-reply-catchup-btn")
+    .forEach((button) => {
+      if (button.dataset.aiCatchupName === card.name) button.remove();
+    });
+
+  if (autoLikedCatchupCards.has(card.name)) return;
+  autoLikedCatchupCards.add(card.name);
+
+  console.log(`[Catchup] Message sent to ${liveCard.name}; removing wish button`);
+  const liked = await autoLikeCatchupCard(liveCard);
+  if (liked) {
+    console.log(`[Catchup] Liked ${liveCard.name}'s post automatically`);
+  }
+}
+
+/**
+ * Watches native Catch-up card actions: remembers which person's composer was
+ * opened (for the prefilled-message reframe) and arms auto-like for when the
+ * message is sent.
+ */
+function setupCatchupTracking(): void {
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (!isCatchupPage()) return;
+      const target = event.target as Element | null;
+      const actionElement = target?.closest?.(
+        "button, a, [role='button']"
+      ) as HTMLElement | null;
+      if (!actionElement || !isNativeAction(actionElement)) return;
+
+      const cards = findCatchupCards();
+      const card = cards.find(
+        (candidate) =>
+          candidate.actionButton === actionElement ||
+          candidate.element.contains(actionElement) ||
+          actionElement.contains(candidate.actionButton)
+      );
+      if (!card) return;
+
+      pendingCatchupAction = {
+        name: card.name,
+        profileUrl: card.profileUrl,
+        event: card.event,
+        at: Date.now(),
+      };
+      armCatchupCard(card);
+      console.log(
+        `[Catchup] Native action clicked for ${card.name}; composer context remembered`
+      );
+    },
+    true
+  );
+
+  window.addEventListener("popstate", () => {
+    void maybeRunPendingCatchupComment();
+  });
+  window.addEventListener("hashchange", () => {
+    void maybeRunPendingCatchupComment();
+  });
+}
+
+function getFreshPendingCatchupAction(): PendingCatchupAction | null {
+  if (!pendingCatchupAction) return null;
+  if (Date.now() - pendingCatchupAction.at > 2 * 60 * 1000) {
+    pendingCatchupAction = null;
+    return null;
+  }
+  return pendingCatchupAction;
+}
+
+/**
+ * Builds the "reframe the prefilled Catch-up message" context when LinkedIn's
+ * opened composer contains a prefilled greeting. The result is a normal
+ * message draft with a mandatory @mention of the recipient.
+ */
+function buildCatchupReframeContext(
+  composer: ComposerInfo,
+  baseContext: ComposerContext | null,
+  windowRoot?: HTMLElement
+): ComposerContext | null {
+  // Only chat/greeting composers carry Catch-up suggestions; never repurpose
+  // comment boxes, invites or post drafts.
+  if (
+    composer.surface === "comment" ||
+    composer.surface === "invite" ||
+    composer.surface === "post"
+  ) {
+    return null;
+  }
+
+  const draft = cleanupText(getEditableText(composer.element)).slice(0, 1500);
+  if (!draft || !isCatchupGreetingDraft(draft)) return null;
+
+  const pending = getFreshPendingCatchupAction();
+  const baseName =
+    baseContext?.recipientName || baseContext?.mention?.name || undefined;
+  if (!pending && !isCatchupPage() && !baseName) return null;
+
+  const cardFromName =
+    findCatchupCardByName(baseName || pending?.name) ||
+    (pending?.name ? findCatchupCardByName(pending.name) : undefined);
+
+  if (!pending && !isCatchupPage() && !cardFromName) return null;
+
+  const name =
+    baseName ||
+    pending?.name ||
+    cardFromName?.name ||
+    (windowRoot
+      ? cleanupText(windowRoot.getAttribute("aria-label") || "")
+      : "") ||
+    undefined;
+
+  let username =
+    baseContext?.mention?.username ||
+    usernameFromProfileUrl(cardFromName?.profileUrl) ||
+    usernameFromProfileUrl(pending?.profileUrl);
+
+  if (!username && windowRoot) {
+    const anchor = windowRoot.querySelector<HTMLAnchorElement>(
+      "a[href*='/in/']"
+    );
+    username = usernameFromProfileUrl(anchor?.getAttribute("href"));
+  }
+
+  if (!name && !username) return null;
+
+  return {
+    contextText: draft,
+    surface: "message",
+    mode: "reframe",
+    authorName: name,
+    recipientName: name,
+    mention: { name, username },
+    draft: undefined,
+  };
+}
+
+/**
+ * Saves the comment intent for the post page, then navigates to the actual
+ * post so the generated comment lands in its comment box.
+ */
+async function startCatchupComment(card: CatchupCard): Promise<void> {
+  if (!card.postUrl) {
+    showNotification(
+      "Could not find the post link for this Catch-up card.",
+      "error"
+    );
+    return;
+  }
+
+  const username = usernameFromProfileUrl(card.profileUrl);
+
+  await savePendingCatchupComment({
+    url: card.postUrl,
+    name: card.name,
+    username,
+    activityId: card.postActivityId,
+    createdAt: Date.now(),
+  });
+
+  console.log(`[Catchup] Opening post to draft a comment for ${card.name}: ${card.postUrl}`);
+
+  try {
+    window.location.href = card.postUrl;
+  } catch (error) {
+    console.error("[Catchup] Could not navigate to the post:", error);
+    showNotification("Could not open the post. Use the link on the card.", "error");
   }
 }
 
@@ -596,6 +926,9 @@ function setupMessagingTrigger(): void {
 
   const tick = (): void => {
     ensureMessagingTrigger();
+    if (isCatchupPage()) {
+      injectCatchupButtons();
+    }
     messagingScanTimer = setTimeout(tick, 1500) as unknown as number;
   };
 
@@ -611,72 +944,232 @@ function ensureMessagingTrigger(): void {
   }
 
   ensureMessagingFixedButton();
+  ensureMessageWindowButtons();
 
-  const composer = findMessageComposer();
-  if (!composer) {
+  const windows = findMessageWindows();
+  if (windows.length === 0) {
     logMessagingOnce(
-      "Messaging page detected, but no chat composer is visible yet. Open a conversation (or click into it) and the AI Reply trigger will attach."
+      "Messaging page detected, but no conversation window is visible yet. Open a conversation and the AI Reply button will appear inside it."
     );
     return;
   }
 
-  const pane =
-    composer.element.closest<HTMLElement>(
-      ".msg-thread, [class*='msg-thread'], [class*='msg-overlay-conversation-bubble'], [class*='msg-s-message-list'], [class*='message-thread']"
-    ) || composer.container;
-
-  ensureMessagingInlineButton(composer, pane);
-
   logMessagingOnce(
-    `Chat composer detected (${
-      composer.element.getAttribute("class") || composer.element.tagName
-    }). AI Reply trigger is ready.`
+    `Conversation windows detected: ${windows.length}. AI Reply buttons are ready inside each chat window.`
   );
 }
 
-function ensureMessagingInlineButton(
-  composer: ComposerInfo,
-  pane: HTMLElement
+/**
+ * Picks the place inside a chat window for its AI Reply button: the message
+ * form/footer when present, otherwise the window header or the window itself.
+ * The button never lands inside the editable region.
+ */
+function findMessageWindowInsertionPoint(
+  root: HTMLElement,
+  composer: ComposerInfo | null
+): HTMLElement {
+  const form = root.querySelector<HTMLElement>(
+    ".msg-form, [class*='msg-form'], [class*='chat-form'], [class*='message-form'], [class*='compose-form'], form"
+  );
+
+  const candidates: Array<HTMLElement | null> = [];
+  if (form) {
+    candidates.push(
+      form.querySelector<HTMLElement>(
+        ".msg-form__footer, [class*='msg-form__footer'], [class*='form__footer']"
+      )
+    );
+  }
+  if (composer?.container) candidates.push(composer.container);
+  if (form) candidates.push(form);
+  candidates.push(
+    root.querySelector<HTMLElement>(
+      ".msg-overlay-bubble-header, [class*='msg-overlay-bubble-header'], [class*='thread-header'], [class*='conversation-header'], header"
+    )
+  );
+  candidates.push(root);
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate.closest(".ai-reply-modal-container")) continue;
+    if (
+      candidate.matches(
+        "textarea, input, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only'], [role='textbox']"
+      ) ||
+      candidate.closest(
+        "[contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"
+      )
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return root;
+}
+
+/**
+ * Puts one AI Reply button inside every open chat window, independent of focus
+ * and of whether the message box itself can be detected. The button reads the
+ * conversation history from its own window.
+ */
+function ensureMessageWindowButtons(
+  windows: Array<{ root: HTMLElement; composer: ComposerInfo | null }> = findMessageWindows()
 ): void {
-  if (!pane) return;
+  for (const { root, composer } of windows) {
+    if (root.querySelector(".ai-reply-msg-window")) continue;
 
-  const existing = Array.from(
-    pane.querySelectorAll<HTMLElement>(".ai-reply-btn")
-  ).find(
-    (button) =>
-      !button.classList.contains("ai-reply-msg-fixed") &&
-      button.getBoundingClientRect().width > 0
+    try {
+      const button = createButton("AI Reply");
+      button.classList.add("ai-reply-msg-window", "ai-reply-msg-inline");
+      button.style.position = "relative";
+      button.style.zIndex = "30";
+      button.style.flexShrink = "0";
+      button.setAttribute(
+        "title",
+        "Read the recent messages in this chat and draft a tagged reply"
+      );
+
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const liveRoot = root.isConnected
+          ? root
+          : (button.closest(
+              ".msg-overlay-conversation-bubble, [class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='message-thread']"
+            ) as HTMLElement | null) || findActiveMessageWindow();
+
+        if (!liveRoot) {
+          showNotification(
+            "Could not find an open conversation window. Open a chat and try again.",
+            "error"
+          );
+          return;
+        }
+        void handleMessageWindowReply(liveRoot, button);
+      });
+
+      const target = findMessageWindowInsertionPoint(root, composer);
+      target.appendChild(button);
+      console.log("[Messaging] AI Reply button added inside the open chat window");
+    } catch (error) {
+      console.error("[Messaging] Could not add the window trigger:", error);
+    }
+  }
+}
+
+/**
+ * Chooses the conversation window the fixed fallback trigger should act on:
+ * the focused overlay first, then a window with a live composer, then the
+ * top-most (last rendered) chat window.
+ */
+function findActiveMessageWindow(): HTMLElement | null {
+  const windows = findMessageWindows();
+  if (windows.length === 0) return null;
+
+  const active = document.activeElement as HTMLElement | null;
+  const ranked = windows
+    .map((win, index) => {
+      let score = 0;
+      // Windows with a visible/live composer are the most reliable target,
+      // regardless of where focus happened to be left earlier.
+      if (win.composer) score += 5;
+      if (/(?:overlay|conversation-bubble)/i.test(win.root.className || "")) {
+        score += 1;
+      }
+      if (
+        active &&
+        (win.root === active || win.root.contains(active)) &&
+        (win.composer || isEditableComposerElement(active))
+      ) {
+        score += 2;
+      }
+      return { root: win.root, score, index };
+    })
+    .sort((a, b) => b.score - a.score || b.index - a.index);
+
+  return ranked[0]?.root ?? null;
+}
+
+/**
+ * Generates a reply (or reframes a prefilled Catch-up message) from the
+ * conversation window itself. No focused message box is required.
+ */
+async function handleMessageWindowReply(
+  root: HTMLElement,
+  button: HTMLButtonElement
+): Promise<void> {
+  const composer = findMessageComposerInScope(root);
+  const baseContext = getMessageWindowContext(root);
+
+  // A prefilled Catch-up wish may arrive in a chat overlay/thread. Find its
+  // editor even if the generic message-composer finder missed it.
+  let draftEditor = composer?.element || null;
+  if (!draftEditor) {
+    const editables = Array.from(
+      root.querySelectorAll<HTMLElement>("[contenteditable], textarea")
+    );
+    draftEditor =
+      editables.find(
+        (element) =>
+          isEditableComposerElement(element) &&
+          !element.closest(".ai-reply-modal-container")
+      ) || null;
+  }
+
+  const draftComposer: ComposerInfo | null = composer
+    ? composer
+    : draftEditor
+    ? {
+        element: draftEditor,
+        container: root,
+        surface: "message",
+        label: "AI Reply",
+        windowRoot: root,
+      }
+    : null;
+
+  const reframe =
+    draftComposer &&
+    buildCatchupReframeContext(draftComposer, baseContext, root);
+
+  let context: ComposerContext = baseContext;
+  let label = composer?.label || "AI Reply";
+
+  if (reframe) {
+    context = reframe;
+    label = "AI Wish";
+  } else if (baseContext.error && !baseContext.contextText) {
+    showNotification(baseContext.error, "error");
+    return;
+  }
+
+  // A recipient name is mandatory for a conversation reply; keep the mention
+  // target ready even when the header only exposes the display name.
+  if (!context.mention && context.recipientName) {
+    context = { ...context, mention: { name: context.recipientName } };
+  }
+
+  const targetComposer: ComposerInfo = draftComposer
+    ? { ...draftComposer, label, windowRoot: root }
+    : {
+        element: root,
+        container: root,
+        surface: "message",
+        label,
+        windowRoot: root,
+      };
+
+  console.log(
+    `[Messaging] Generating ${reframe ? "reframe" : "reply"} from window (${
+      context.contextText.length
+    } chars, mention=${
+      context.mention?.username || context.mention?.name || "none"
+    })`
   );
-  if (existing) return;
 
-  const footer =
-    composer.container.querySelector<HTMLElement>(
-      ".msg-form__footer, [class*='msg-form__footer']"
-    ) ||
-    composer.container.querySelector<HTMLElement>("form") ||
-    composer.container;
-
-  // Never place the button inside the editor itself.
-  const target = footer.closest("[contenteditable]") ? pane : footer;
-
-  const button = createButton("AI Reply");
-  button.classList.add("ai-reply-msg-inline");
-  button.style.position = "relative";
-  button.style.zIndex = "30";
-  button.style.flexShrink = "0";
-  button.setAttribute(
-    "title",
-    "Read the recent messages in this chat and draft a tagged reply"
-  );
-
-  button.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    void triggerMessagingReply(button);
-  });
-
-  target.appendChild(button);
-  console.log("[Messaging] AI Reply button added inside the open chat window");
+  lastFocusedComposer = targetComposer;
+  await handleGenerate(targetComposer, button, context);
 }
 
 function ensureMessagingFixedButton(): void {
@@ -719,9 +1212,9 @@ function ensureMessagingFixedButton(): void {
  * review dialog. The user approves Insert and presses Send themselves.
  */
 async function triggerMessagingReply(button: HTMLButtonElement): Promise<void> {
-  const composer = findMessageComposer();
+  const root = findActiveMessageWindow();
 
-  if (!composer) {
+  if (!root) {
     const editables = Array.from(
       document.querySelectorAll<HTMLElement>("[contenteditable], textarea")
     )
@@ -738,27 +1231,20 @@ async function triggerMessagingReply(button: HTMLButtonElement): Promise<void> {
         height: Math.round(element.getBoundingClientRect().height),
       }));
 
-    console.warn("[Messaging] AI Reply clicked but no chat composer was found", {
+    console.warn("[Messaging] AI Reply clicked but no conversation window was found", {
       page: window.location?.href || "",
       iframes: document.querySelectorAll("iframe").length,
       editables,
     });
 
     showNotification(
-      "Could not find the message box. Click inside the conversation's message box, then click AI Reply again.",
+      "Could not find an open conversation window. Open a chat and click AI Reply again.",
       "error"
     );
     return;
   }
 
-  console.log(
-    `[Messaging] Generating for chat composer (${composer.element.getAttribute(
-      "class"
-    ) || composer.element.tagName})`
-  );
-
-  lastFocusedComposer = composer;
-  await handleGenerate(composer, button);
+  await handleMessageWindowReply(root, button);
 }
 
 /**
@@ -827,13 +1313,30 @@ async function triggerForActiveComposer(): Promise<void> {
  */
 async function handleGenerate(
   composer: ComposerInfo,
-  button?: HTMLButtonElement
+  button?: HTMLButtonElement,
+  contextOverride?: ComposerContext
 ): Promise<void> {
   try {
     // Read the context BEFORE switching the button to "Generating..." - the
     // button lives inside the composer we scrape, so its label used to leak into
     // the prompt (the model then replied to the placeholder instead of the post).
-    const context = getComposerContext(composer);
+    const baseContext = contextOverride ?? getComposerContext(composer);
+    let context = baseContext;
+    let uiComposer = composer;
+
+    // Catch-up prefilled composer: reframe the existing suggestion and tag the
+    // recipient, rather than writing a fresh greeting from scratch.
+    if (!contextOverride) {
+      const reframe = buildCatchupReframeContext(composer, baseContext);
+      if (reframe) {
+        context = reframe;
+        uiComposer = { ...composer, label: "AI Wish" };
+      }
+    }
+
+    if (context.surface === "message" && !context.mention && context.recipientName) {
+      context = { ...context, mention: { name: context.recipientName } };
+    }
 
     if (context.error && !context.contextText) {
       throw new Error(context.error);
@@ -848,6 +1351,7 @@ async function handleGenerate(
       mode: context.mode,
       recipientName: context.recipientName,
       mention: context.mention,
+      requireMention: context.surface === "message" ? true : undefined,
       draft: context.draft,
     };
 
@@ -864,8 +1368,13 @@ async function handleGenerate(
     if (button) setButtonLoading(button, false);
 
     if (response.success && response.reply) {
-      activeRequest = { payload, composer, context };
-      displayReply(response.reply, response.usageCount || 0, composer, context);
+      activeRequest = { payload, composer: uiComposer, context };
+      displayReply(
+        response.reply,
+        response.usageCount || 0,
+        uiComposer,
+        context
+      );
       if (button) setButtonSuccess(button);
     } else {
       const errorMessage = response.error || "Failed to generate reply";
@@ -936,6 +1445,7 @@ async function runAutoDraft(open: UnreadThreadOpen): Promise<void> {
       mode: context.mode,
       recipientName: context.recipientName,
       mention: context.mention,
+      requireMention: context.surface === "message" ? true : undefined,
       draft: context.draft,
     };
 
@@ -1152,6 +1662,21 @@ async function handleCatchupInsert(
     const openComposer = await openWishComposer(liveCard, name);
     await typeWishDraft(openComposer, text);
 
+    if (liveCard) {
+      armCatchupCard(liveCard);
+      const onSend = () => {
+        void finalizeCatchupSent(liveCard);
+      };
+
+      // Send may only render/enable after text is present; re-check shortly
+      // after typing as well as immediately.
+      if (!watchWishComposerSend(openComposer, onSend)) {
+        setTimeout(() => {
+          watchWishComposerSend(openComposer, onSend);
+        }, 900);
+      }
+    }
+
     showNotification(
       `Message typed for ${
         liveCard?.firstName || firstNameOf(name) || name
@@ -1258,7 +1783,8 @@ function displayReply(
   // Tell the user up front whether the text they are about to insert tags the
   // person, instead of leaving an untagged reply to be discovered after posting.
   const taggingEnabled =
-    settings.mentionRecipient !== false && surfaceSupportsMention(context.surface);
+    surfaceSupportsMention(context.surface) &&
+    (context.surface === "message" || settings.mentionRecipient !== false);
   const expectedMention = taggingEnabled
     ? formatMention(context.mention, settings.mentionStyle)
     : undefined;
@@ -1377,11 +1903,13 @@ async function handleInsertAction(
   try {
     // LinkedIn often re-renders a composer after the modal opens, which detaches
     // the element we captured when the button was clicked.
-    const target = resolveLiveComposer(composer);
+    const target = await resolveLiveComposer(composer);
 
     if (!target) {
       showNotification(
-        "Could not find the text box any more. Click into it and press Alt+Shift+G.",
+        composer.surface === "message"
+          ? "Could not find the message box in this conversation. Open the chat and press Insert again."
+          : "Could not find the text box any more. Click into it and press Alt+Shift+G.",
         "error"
       );
       return;
@@ -1407,21 +1935,302 @@ async function handleInsertAction(
   }
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Re-resolves a composer if LinkedIn swapped the DOM node out from under us.
+ *
+ * A conversation-window trigger may have been clicked before the message box
+ * existed or while it was unfocused. At Insert time we look inside that same
+ * window for the live editor, clicking LinkedIn's placeholder if it has to be
+ * activated first.
  */
-function resolveLiveComposer(composer: ComposerInfo): ComposerInfo | null {
-  if (composer.element.isConnected) return composer;
+async function resolveLiveComposer(
+  composer: ComposerInfo
+): Promise<ComposerInfo | null> {
+  if (
+    composer.element.isConnected &&
+    isEditableComposerElement(composer.element)
+  ) {
+    return composer;
+  }
 
   console.log("[Content Script] Composer was re-rendered, looking for a live one");
 
+  const root = composer.windowRoot || (composer.surface === "message" ? composer.container : null);
+  if (root) {
+    const inRoot = findMessageComposerInScope(root);
+    if (inRoot) return inRoot;
+
+    // Some LinkedIn layouts render the message box as a non-editable
+    // placeholder until it is clicked once.
+    const placeholder = root.querySelector<HTMLElement>(
+      "button[aria-label*='Write a message' i], [class*='msg-form__placeholder'], [class*='msg-form'] [contenteditable='false'], [class*='msg-form'] [role='textbox'], [class*='chat-form'] [contenteditable='false'], textarea[aria-label*='message' i]"
+    );
+    if (placeholder) {
+      try {
+        placeholder.click();
+        placeholder.focus?.();
+      } catch {
+        // Clicking is best-effort; the poll below still checks.
+      }
+    }
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await delay(120);
+      const live = findMessageComposerInScope(root);
+      if (live) return live;
+    }
+  }
+
   const focused = getFocusedComposer();
   if (focused) return focused;
+
+  if (composer.surface === "message") {
+    return findMessageComposer();
+  }
 
   return (
     findComposers().find((candidate) => candidate.surface === composer.surface) ??
     null
   );
+}
+
+function activityIdFromText(value: string | undefined | null): string | undefined {
+  if (!value) return undefined;
+  const match =
+    /urn:li:activity:(\d+)/i.exec(value) ||
+    /activity[:%\-](\d+)/i.exec(value) ||
+    /[?&]activityId=(\d+)/i.exec(value);
+  return match ? match[1] : undefined;
+}
+
+function matchesPendingPostUrl(pending: PendingCatchupComment): boolean {
+  try {
+    const href = window.location?.href || "";
+    if (!href) return false;
+
+    if (pending.activityId) {
+      if (href.includes(pending.activityId)) return true;
+      if (
+        document.querySelector(
+          `[data-urn*='${pending.activityId}'], [data-id*='${pending.activityId}'], [data-activity-urn*='${pending.activityId}']`
+        )
+      ) {
+        return true;
+      }
+    }
+
+    const current = new URL(href, window.location.origin);
+    const target = new URL(pending.url, window.location.origin);
+    const normalizePath = (path: string) => path.replace(/\/+$/, "");
+    if (normalizePath(current.pathname) === normalizePath(target.pathname)) {
+      return true;
+    }
+
+    const idA = pending.activityId || activityIdFromText(pending.url);
+    const idB = activityIdFromText(href);
+    return Boolean(idA && idB && idA === idB);
+  } catch {
+    return false;
+  }
+}
+
+function isElementVisible(element: HTMLElement): boolean {
+  if (!element.isConnected) return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 || rect.height > 0;
+}
+
+async function waitForCommentComposer(
+  timeout = 15000
+): Promise<ComposerInfo | null> {
+  const deadline = Date.now() + timeout;
+  let lastAttempt = 0;
+
+  while (Date.now() < deadline) {
+    const existing = findComposers().find(
+      (candidate) =>
+        candidate.surface === "comment" &&
+        !candidate.element.closest(".ai-reply-modal-container") &&
+        isElementVisible(candidate.element)
+    );
+    if (existing) return existing;
+
+    const containers = findCommentContainers().filter(
+      (container) =>
+        !container.closest(".ai-reply-modal-container") &&
+        isElementVisible(container)
+    );
+
+    for (const container of containers) {
+      const found = findComposerInContainer(container);
+      if (found) return found;
+    }
+
+    if (Date.now() - lastAttempt > 900) {
+      lastAttempt = Date.now();
+      const triggers = findCommentTriggers();
+      const container =
+        containers[0] ||
+        (triggers[0] ? commentContainerFor(triggers[0]) : null);
+
+      if (container) {
+        const opened = await openCommentEditor(container, 800);
+        if (opened) return opened;
+      } else if (triggers[0]) {
+        triggers[0].click();
+      }
+    }
+
+    await delay(200);
+  }
+
+  return (
+    findComposers().find((candidate) => candidate.surface === "comment") || null
+  );
+}
+
+/**
+ * Runs the post-comment hand-off from a Catch-up card: reads the post, writes
+ * a tagged comment and inserts it into LinkedIn's comment box for review. It
+ * never clicks Post/Comment.
+ */
+async function runCatchupCommentFlow(
+  pending: PendingCatchupComment
+): Promise<void> {
+  const composer = await waitForCommentComposer(15000);
+  if (!composer) {
+    throw new Error(
+      "Could not find the comment box on this post. Open the post and click AI Reply."
+    );
+  }
+
+  const base = getComposerContext(composer);
+  let contextText = base.contextText;
+  if (!contextText || contextText.trim().length < 5) {
+    const postContainer =
+      composer.element.closest<HTMLElement>(SELECTORS.postContainer) ||
+      document.querySelector<HTMLElement>(SELECTORS.postContainer);
+    contextText = cleanupText(
+      postContainer?.innerText || postContainer?.textContent || ""
+    ).slice(0, 4000);
+  }
+
+  if (!contextText || contextText.trim().length < 5) {
+    throw new Error("Could not read the post text to write a comment.");
+  }
+
+  const mention =
+    pending.name || pending.username
+      ? { name: pending.name, username: pending.username }
+      : base.mention;
+
+  const payload: GenerateReplyRequest["payload"] = {
+    postText: contextText,
+    authorName: pending.name || base.authorName,
+    surface: "comment",
+    mode: "reply",
+    recipientName: pending.name || base.recipientName,
+    mention,
+    requireMention: true,
+    draft: undefined,
+  };
+
+  console.log(
+    `[Catchup] Generating comment for ${pending.name || "post"} (${
+      contextText.length
+    } chars, mention=${mention?.username || mention?.name || "none"})`
+  );
+
+  const response = await sendGenerateReplyMessage(payload);
+  if (!response.success || !response.reply) {
+    throw new Error(response.error || "Could not generate the comment.");
+  }
+
+  let live = composer;
+  if (!live.element.isConnected) {
+    const refreshed = await waitForCommentComposer(3000);
+    if (!refreshed) {
+      throw new Error(
+        "The comment box disappeared before the comment could be inserted."
+      );
+    }
+    live = refreshed;
+  }
+
+  try {
+    live.element.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  } catch {
+    // Scrolling is cosmetic.
+  }
+
+  const inserted = await insertTextIntoComposer(
+    live.element,
+    response.reply,
+    settings.stealthMode
+  );
+
+  if (!inserted) {
+    throw new Error(
+      "LinkedIn did not accept the comment in the comment box. Open AI Reply to copy it instead."
+    );
+  }
+
+  showNotification(
+    `AI comment added for ${pending.name || "this post"}. Review it and press Comment yourself.`,
+    "success"
+  );
+}
+
+async function maybeRunPendingCatchupComment(): Promise<void> {
+  if (pendingCommentBusy) return;
+
+  const now = Date.now();
+  if (now - lastPendingCommentCheckAt < 1000) return;
+  lastPendingCommentCheckAt = now;
+
+  let pending: PendingCatchupComment | null = null;
+  try {
+    pending = await peekPendingCatchupComment();
+  } catch {
+    return;
+  }
+  if (!pending) return;
+
+  if (now - pending.createdAt > PENDING_COMMENT_TTL) {
+    await clearPendingCatchupComment();
+    return;
+  }
+
+  if (!matchesPendingPostUrl(pending)) return;
+
+  pendingCommentBusy = true;
+  await clearPendingCatchupComment();
+
+  try {
+    await runCatchupCommentFlow(pending);
+  } catch (error) {
+    console.error("[Catchup] AI comment hand-off failed:", error);
+    showNotification(
+      error instanceof Error
+        ? error.message
+        : "Could not add the AI comment to the comment box.",
+      "error"
+    );
+  } finally {
+    pendingCommentBusy = false;
+  }
+}
+
+/**
+ * Listens for navigation changes (LinkedIn is a SPA) so a Catch-up comment
+ * hand-off runs as soon as the post page is ready.
+ */
+function setupPendingCommentHandoff(): void {
+  void maybeRunPendingCatchupComment();
 }
 
 /**
@@ -1441,6 +2250,7 @@ function loadSettings(): void {
       settingsLoaded = true;
       // An unread conversation may already be open when the tab loads.
       scanAutoDraft();
+      void maybeRunPendingCatchupComment();
     }
   });
 }

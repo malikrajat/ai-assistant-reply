@@ -277,6 +277,14 @@ class FakeElement {
     this.children.push(child);
     return child;
   }
+  insertBefore(newNode, referenceNode) {
+    const index = this.children.indexOf(referenceNode);
+    newNode.parentElement = this;
+    if (index === -1) this.children.push(newNode);
+    else this.children.splice(index, 0, newNode);
+    return newNode;
+  }
+  scrollIntoView() {}
   remove() {
     if (this.parentElement) {
       this.parentElement.children = this.parentElement.children.filter(
@@ -444,11 +452,14 @@ const windowStub = {
   },
   removeEventListener() {},
   getSelection: () => documentStub.getSelection(),
+  setTimeout: (...args) => setTimeout(...args),
+  clearTimeout: (...args) => clearTimeout(...args),
 };
 
 const sentMessages = [];
 const REPLY_TEXT =
   "Thanks for sharing this - the hiring angle really resonates.";
+const localStore = {};
 
 const chromeStub = {
   runtime: {
@@ -474,7 +485,20 @@ const chromeStub = {
     },
     onMessage: { addListener() {} },
   },
-  storage: { onChanged: { addListener() {} } },
+  storage: {
+    onChanged: { addListener() {} },
+    local: {
+      async get(key) {
+        return { [key]: localStore[key] };
+      },
+      async set(values) {
+        Object.assign(localStore, values);
+      },
+      async remove(key) {
+        delete localStore[key];
+      },
+    },
+  },
 };
 
 // ------------------------------------------------------------- fake LinkedIn --
@@ -912,21 +936,38 @@ weirdForm.appendChild(weirdSend);
 
 // ------------------------------------------------------------------- runner --
 
+const observers = [];
+class FakeMutationObserver {
+  constructor(callback) {
+    this.callback = callback;
+    observers.push(this);
+  }
+  observe() {}
+  disconnect() {}
+}
+function triggerMutations() {
+  observers.forEach((observer) => {
+    try {
+      observer.callback([]);
+    } catch {
+      // Ignore observer callback errors in the stub.
+    }
+  });
+}
+
 const sandbox = {
   console: sandboxConsole,
   document: documentStub,
   window: windowStub,
   chrome: chromeStub,
   navigator: { clipboard: { writeText: async () => {} } },
-  MutationObserver: class {
-    observe() {}
-    disconnect() {}
-  },
+  MutationObserver: FakeMutationObserver,
   Event: FakeEvent,
   InputEvent: FakeEvent,
   KeyboardEvent: FakeEvent,
   HTMLTextAreaElement: FakeTextArea,
   HTMLInputElement: FakeInput,
+  URL,
   setTimeout,
   clearTimeout,
 };
@@ -954,6 +995,16 @@ async function waitFor(condition, timeout = 3000) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return false;
+}
+
+async function waitForValue(read, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = read();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
 }
 
 async function main() {
@@ -1471,6 +1522,235 @@ async function main() {
     const after = sentMessages.filter((m) => m.type === "GENERATE_REPLY").length;
     check("Alt+Shift+G triggers generation", after > before);
   }
+
+  // ------------------------------------------------- Catch-up page flows ----
+  // Catch-up card + an opened message window with LinkedIn's prefilled wish.
+  const catchupWrap = documentStub.createElement("div");
+  catchupWrap.className = "catchup-wrap";
+  body.appendChild(catchupWrap);
+
+  const catchupCard = documentStub.createElement("div");
+  catchupCard.className = "catchup-card";
+  catchupWrap.appendChild(catchupCard);
+
+  const catchupProfile = documentStub.createElement("a");
+  catchupProfile.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/anand-dwivedi/"
+  );
+  catchupCard.appendChild(catchupProfile);
+
+  const catchupName = documentStub.createElement("span");
+  catchupName.textContent = "Anand Dwivedi ";
+  catchupProfile.appendChild(catchupName);
+
+  const catchupSummary = documentStub.createElement("div");
+  catchupSummary.textContent = " Completed 9 years at Amazon ";
+  catchupCard.appendChild(catchupSummary);
+
+  const catchupAction = documentStub.createElement("button");
+  catchupAction.textContent = "Say congrats";
+  catchupAction.setAttribute("aria-label", "Say congrats");
+  catchupCard.appendChild(catchupAction);
+
+  let catchupLiked = false;
+  const catchupLike = documentStub.createElement("button");
+  catchupLike.setAttribute("aria-label", "Like 21");
+  catchupLike.textContent = "Like 21";
+  catchupLike.addEventListener("click", () => {
+    catchupLiked = true;
+    catchupLike.setAttribute("aria-pressed", "true");
+  });
+  catchupCard.appendChild(catchupLike);
+
+  const catchupPostLink = documentStub.createElement("a");
+  catchupPostLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/feed/update/urn:li:activity:1234567890/"
+  );
+  catchupPostLink.textContent = "View post";
+  catchupCard.appendChild(catchupPostLink);
+
+  const catchupOverlay = documentStub.createElement("div");
+  catchupOverlay.className = "msg-overlay-conversation-bubble";
+  catchupWrap.appendChild(catchupOverlay);
+
+  const catchupOverlayHeader = documentStub.createElement("div");
+  catchupOverlayHeader.className = "msg-overlay-bubble-header";
+  catchupOverlay.appendChild(catchupOverlayHeader);
+
+  const catchupOverlayLink = documentStub.createElement("a");
+  catchupOverlayLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/anand-dwivedi/"
+  );
+  catchupOverlayHeader.appendChild(catchupOverlayLink);
+
+  const catchupOverlayName = documentStub.createElement("h2");
+  catchupOverlayName.className = "msg-overlay-bubble-header__title";
+  catchupOverlayName.textContent = "Anand Dwivedi";
+  catchupOverlayLink.appendChild(catchupOverlayName);
+
+  const catchupOldMessage = documentStub.createElement("div");
+  catchupOldMessage.className = "msg-s-event-listitem__body";
+  catchupOldMessage.textContent = "Looking forward to your note.";
+  catchupOverlay.appendChild(catchupOldMessage);
+
+  const catchupForm = documentStub.createElement("div");
+  catchupForm.className = "msg-form";
+  catchupOverlay.appendChild(catchupForm);
+
+  const catchupPrefilledEditor = documentStub.createElement("div");
+  catchupPrefilledEditor.className = "msg-form__contenteditable";
+  catchupPrefilledEditor.setAttribute("contenteditable", "true");
+  catchupPrefilledEditor.textContent =
+    "Congrats on starting your new role at TekTrois Inc!";
+  catchupForm.appendChild(catchupPrefilledEditor);
+
+  const catchupFooter = documentStub.createElement("div");
+  catchupFooter.className = "msg-form__footer";
+  catchupForm.appendChild(catchupFooter);
+
+  windowStub.location = {
+    href: "https://www.linkedin.com/mynetwork/catch-up/",
+    pathname: "/mynetwork/catch-up/",
+    origin: "https://www.linkedin.com",
+  };
+
+  // Clicking LinkedIn's own card action remembers the card for the opened
+  // prefilled message window and arms auto-like for after sending.
+  documentStub.dispatch("click", makeEvent("click", catchupAction));
+  triggerMutations();
+  await new Promise((resolve) => setTimeout(resolve, 450));
+
+  const catchupWishButton = await waitForValue(
+    () => catchupCard.querySelector(".ai-reply-catchup-btn"),
+    5000
+  );
+  const catchupCommentButton = await waitForValue(
+    () => catchupCard.querySelector(".ai-reply-catchup-comment-btn"),
+    5000
+  );
+  const catchupWindowButton = await waitForValue(
+    () => catchupOverlay.querySelector(".ai-reply-msg-window"),
+    5000
+  );
+
+  check("Catch-up card gets an AI Wish button", Boolean(catchupWishButton));
+  check("Catch-up card gets an AI Comment button", Boolean(catchupCommentButton));
+  check(
+    "Catch-up message window gets an AI button inside it",
+    Boolean(catchupWindowButton)
+  );
+
+  if (catchupWindowButton) {
+    catchupWindowButton.click();
+    const reframeSent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "message" &&
+          message.payload?.mode === "reframe" &&
+          message.payload?.requireMention === true &&
+          /TekTrois/i.test(message.payload?.postText || "") &&
+          message.payload?.mention?.username === "anand-dwivedi" &&
+          message.payload?.mention?.name === "Anand Dwivedi"
+      )
+    );
+    check(
+      "Catch-up prefilled message is reframed with the recipient @username",
+      reframeSent
+    );
+
+    const reframeModals = body.querySelectorAll(".ai-reply-modal-container");
+    const reframeModal = reframeModals[reframeModals.length - 1];
+    if (reframeModal && reframeModal.shadowRoot) {
+      const insertButton = reframeModal.shadowRoot.querySelector(
+        '[data-action="insert"]'
+      );
+      insertButton.dispatch("click", makeEvent("click", insertButton));
+      const replaced = await waitFor(
+        () =>
+          normalize(catchupPrefilledEditor.textContent) === normalize(REPLY_TEXT),
+        5000
+      );
+      check(
+        "Insert replaces the prefilled Catch-up message in the open window",
+        replaced,
+        `(editor: "${catchupPrefilledEditor.textContent}")`
+      );
+    }
+  }
+
+  if (catchupCommentButton) {
+    catchupCommentButton.click();
+    const saved = await waitFor(
+      () =>
+        localStore.aiReplyPendingCatchupComment &&
+        localStore.aiReplyPendingCatchupComment.name === "Anand Dwivedi" &&
+        localStore.aiReplyPendingCatchupComment.username === "anand-dwivedi" &&
+        /1234567890/.test(localStore.aiReplyPendingCatchupComment.activityId || ""),
+      3000
+    );
+    check(
+      "AI Comment saves the post + @username hand-off",
+      saved,
+      `(pending: ${JSON.stringify(localStore.aiReplyPendingCatchupComment)})`
+    );
+  }
+
+  // Restore the Catch-up URL so the pending comment hand-off does not start on
+  // this synthetic page during the auto-like check.
+  windowStub.location.href = "https://www.linkedin.com/mynetwork/catch-up/";
+
+  // Sending the Catch-up message marks the card answered: the Wish button
+  // disappears and the post's Like control is clicked automatically.
+  catchupAction.textContent = "Message sent";
+  catchupAction.setAttribute("aria-label", "Message sent");
+  triggerMutations();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  triggerMutations();
+
+  const liked = await waitFor(() => catchupLiked === true, 6000);
+  check("Catch-up post is liked automatically after the message is sent", liked);
+  check(
+    "AI Wish button disappears after the message is sent",
+    catchupCard.querySelector(".ai-reply-catchup-btn") === null
+  );
+
+  // The saved hand-off now runs on the post page: it reads the post, generates
+  // a comment tagged with the card's @username and writes it into the box.
+  windowStub.location = {
+    href: "https://www.linkedin.com/feed/update/urn:li:activity:1234567890/",
+    pathname: "/feed/update/urn:li:activity:1234567890/",
+    origin: "https://www.linkedin.com",
+  };
+  triggerMutations();
+
+  const commentSent = await waitFor(
+    () =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "comment" &&
+          message.payload?.requireMention === true &&
+          message.payload?.mention?.username === "anand-dwivedi" &&
+          /hiring two backend engineers/i.test(message.payload?.postText || "")
+      ),
+    9000
+  );
+  check("AI Comment hand-off posts a tagged AI comment request on the post", commentSent);
+  check(
+    "AI Comment hand-off writes the comment into the post comment box",
+    await waitFor(
+      () =>
+        commentEditor &&
+        normalize(commentEditor.textContent) === normalize(REPLY_TEXT),
+      5000
+    )
+  );
+
+  windowStub.location = undefined;
 
   console.log("\n--- content script console output ---");
   logs.forEach(([level, message]) => console.log(`  [${level}] ${message}`));

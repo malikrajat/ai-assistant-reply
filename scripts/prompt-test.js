@@ -406,6 +406,30 @@ check(
     /Do not\s+write an @mention/i.test(mentionPrompt)
 );
 
+const reframePrompt = api.buildPrompt(
+  "Congrats on starting your new role at TekTrois Inc!",
+  settings,
+  {
+    surface: "message",
+    mode: "reframe",
+    charLimit: 300,
+    recipientName: "Nirav Chauhan",
+    mentionText: "@nirav-chauhan",
+  }
+);
+
+check(
+  "reframe prompt rewrites the prefilled message instead of writing from scratch",
+  /Rewrite and reframe/i.test(reframePrompt) &&
+    /prefilled LinkedIn message/i.test(reframePrompt) &&
+    reframePrompt.includes("TekTrois Inc")
+);
+check(
+  "reframe prompt keeps the mention automatic and out of the model text",
+  /mention of the recipient/i.test(reframePrompt) &&
+    /Do not\s+write an @mention/i.test(reframePrompt)
+);
+
 // ---------------------------------------------------------- provider wiring --
 
 const requests = [];

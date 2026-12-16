@@ -105,6 +105,7 @@ async function handleGenerateReply(
       mode = "reply",
       recipientName,
       mention,
+      requireMention,
       draft,
     } = request.payload;
 
@@ -155,8 +156,13 @@ async function handleGenerateReply(
     const greetingName =
       surface === "greeting" ? firstNameOf(recipientName) : undefined;
 
+    // Replies in a conversation always tag the recipient, and callers can ask
+    // for a mandatory mention explicitly (e.g. the Catch-up comment hand-off).
+    const mentionMandatory =
+      requireMention === true || surface === "message";
+
     const mentionText =
-      settings.mentionRecipient !== false &&
+      (mentionMandatory || settings.mentionRecipient !== false) &&
       surfaceSupportsMention(surface) &&
       mention
         ? formatMention(mention, settings.mentionStyle)

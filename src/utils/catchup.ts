@@ -47,6 +47,8 @@ export interface CatchupCard {
   company?: string;
   likeButton?: HTMLElement;
   postUrl?: string;
+  /** LinkedIn activity id of the underlying post, when it can be read. */
+  postActivityId?: string;
   messageSent: boolean;
 }
 
@@ -145,6 +147,31 @@ export function isNativeAction(element: HTMLElement): boolean {
   if (element.closest(".ai-reply-btn, .ai-reply-modal-container")) return false;
   if (!isEditableVisible(element)) return false;
   return ACTION_LABEL.test(actionLabel(element));
+}
+
+/**
+ * True for the control LinkedIn swaps in after a Catch-up message is sent.
+ * Keeping the card discoverable after sending lets the AI Comment trigger stay
+ * available and lets the Wish button be removed reliably.
+ */
+export function isSentIndicator(element: HTMLElement): boolean {
+  if (!element.matches("button, [role='button'], span")) return false;
+  if (element.closest(".ai-reply-btn, .ai-reply-modal-container")) return false;
+  if (!isEditableVisible(element)) return false;
+  return /^messages?\s+sent$/i.test(actionLabel(element));
+}
+
+/**
+ * True when a prefilled composer text looks like the suggestion LinkedIn puts
+ * into the Catch-up message window ("Congrats on starting your new role...",
+ * "Wishing you a very happy birthday!").
+ */
+export function isCatchupGreetingDraft(text: string | undefined | null): boolean {
+  const draft = cleanupText(text || "");
+  if (!draft || draft.length > 600) return false;
+  return /happy birthday|birthday|anniversary|congrats|congratulations|wishing you|new role|new position|new job|started a new|celebrat|graduat/i.test(
+    draft
+  );
 }
 
 function countNativeActions(root: HTMLElement): number {
@@ -365,22 +392,94 @@ function findLikeButton(root: HTMLElement): HTMLElement | undefined {
     if (button.closest("[class*='comment'], [class*='reply']")) return false;
 
     const label = actionLabel(button);
-    return /^(?:react\s+)?like(?:\s+\d+)?$/i.test(label);
+    return /^(?:react\s+)?(?:like|unlike)(?:\s+\d+)?$/i.test(label);
   });
 }
 
-function findPostUrl(root: HTMLElement): string | undefined {
-  const anchor = root.querySelector<HTMLAnchorElement>(
-    "a[href*='/feed/update/'], a[href*='/posts/'], a[href*='urn:li:activity']"
-  );
+function activityIdFrom(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const match =
+    /urn:li:activity:(\d+)/i.exec(value) ||
+    /activity[:%\-](\d+)/i.exec(value) ||
+    /[?&]activityId=(\d+)/i.exec(value);
+  return match ? match[1] : undefined;
+}
 
-  if (!anchor) return undefined;
+interface PostLink {
+  url: string;
+  activityId?: string;
+}
 
-  try {
-    return new URL(anchor.getAttribute("href") || "", window.location.origin).href;
-  } catch {
-    return undefined;
+/**
+ * Finds the post attached to a Catch-up card. Cards show a preview of the
+ * original post, so the link can live in an anchor, a data-urn attribute or a
+ * hashed wrapper. An activity id is also enough to build the update URL.
+ */
+function findPostLink(
+  root: HTMLElement,
+  parent?: HTMLElement | null
+): PostLink | undefined {
+  const scopes = [root];
+  if (parent && parent !== document.body) scopes.push(parent);
+
+  for (const scope of scopes) {
+    const anchor = scope.querySelector<HTMLAnchorElement>(
+      "a[href*='/feed/update/'], a[href*='/posts/'], a[href*='urn:li:activity']"
+    );
+
+    if (anchor) {
+      const href = anchor.getAttribute("href") || "";
+      const activityId = activityIdFrom(href);
+      try {
+        return {
+          url: new URL(href, window.location.origin).href,
+          activityId,
+        };
+      } catch {
+        // Fall through to the attribute scan below.
+      }
+    }
+
+    for (const node of Array.from(
+      scope.querySelectorAll<HTMLElement>(
+        "[data-urn], [data-id], [data-activity-urn], [data-chameleon-id], [componentkey], [data-entity-urn], [data-reference-id]"
+      )
+    )) {
+      const raw =
+        node.getAttribute("data-urn") ||
+        node.getAttribute("data-id") ||
+        node.getAttribute("data-activity-urn") ||
+        node.getAttribute("data-chameleon-id") ||
+        node.getAttribute("componentkey") ||
+        node.getAttribute("data-entity-urn") ||
+        node.getAttribute("data-reference-id") ||
+        "";
+      const activityId = activityIdFrom(raw);
+      if (activityId) {
+        return {
+          url: `https://www.linkedin.com/feed/update/urn:li:activity:${activityId}/`,
+          activityId,
+        };
+      }
+    }
+
+    const ownAttributes = [
+      scope.getAttribute("data-urn"),
+      scope.getAttribute("data-id"),
+      scope.getAttribute("data-activity-urn"),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const ownActivityId = activityIdFrom(ownAttributes);
+    if (ownActivityId) {
+      return {
+        url: `https://www.linkedin.com/feed/update/urn:li:activity:${ownActivityId}/`,
+        activityId: ownActivityId,
+      };
+    }
   }
+
+  return undefined;
 }
 
 function isAlreadyLiked(button: HTMLElement): boolean {
@@ -396,12 +495,25 @@ export function findCatchupCards(): CatchupCard[] {
   if (!isCatchupPage()) return [];
 
   const buttons = Array.from(
-    document.querySelectorAll<HTMLElement>("button, a, [role='button']")
+    document.querySelectorAll<HTMLElement>("button, a, [role='button'], span")
   ).filter((button) => {
-    if (!isNativeAction(button)) return false;
     // Only the cards on this page, not controls inside an opened post/messaging
     // overlay.
-    return !button.closest("dialog[open], .artdeco-modal, .msg-overlay-conversation-bubble");
+    if (
+      button.closest(
+        "dialog[open], .artdeco-modal, .msg-overlay-conversation-bubble"
+      )
+    ) {
+      return false;
+    }
+
+    if (isNativeAction(button)) return true;
+    if (!isSentIndicator(button)) return false;
+    // A span inside a button is the button's label, not a second control.
+    return !(
+      button.tagName === "SPAN" &&
+      button.closest("button, [role='button']")
+    );
   });
 
   const cards: CatchupCard[] = [];
@@ -446,7 +558,12 @@ export function findCatchupCards(): CatchupCard[] {
     const statusText = cleanupText(
       statusScope.innerText || statusScope.textContent || ""
     );
-    const messageSent = /\bmessages?\s+sent\b/i.test(`${text} ${statusText}`);
+    const messageSent =
+      /\bmessages?\s+sent\b/i.test(`${text} ${statusText}`) ||
+      isSentIndicator(button);
+    const postLink =
+      findPostLink(root) ||
+      (parent && parentIsSingleCard ? findPostLink(root, parent) : undefined);
 
     cards.push({
       element: root,
@@ -459,9 +576,8 @@ export function findCatchupCards(): CatchupCard[] {
       years,
       company,
       likeButton,
-      postUrl:
-        findPostUrl(root) ||
-        (parent && parentIsSingleCard ? findPostUrl(parent) : undefined),
+      postUrl: postLink?.url,
+      postActivityId: postLink?.activityId,
       messageSent,
     });
   }
@@ -551,6 +667,145 @@ function findSendButton(scope: HTMLElement): HTMLElement | undefined {
       (button.getAttribute("type") === "submit" && /send/i.test(label))
     );
   });
+}
+
+/**
+ * Re-reads the Send control of an opened Catch-up composer. Some layouts only
+ * render/enable it after text has been typed, so this is checked again after
+ * the approved message is inserted.
+ */
+export function findSendButtonForComposer(
+  composer: OpenWishComposer
+): HTMLElement | undefined {
+  const direct = composer.sendButton;
+  if (direct && direct.isConnected && isEditableVisible(direct)) return direct;
+
+  const scopes = [
+    composer.container,
+    findComposerScope(composer.editor),
+  ].filter(Boolean);
+
+  for (const scope of scopes) {
+    const button = findSendButton(scope);
+    if (button) return button;
+  }
+
+  return undefined;
+}
+
+/**
+ * Calls `onSend` once when the user presses Send in the opened composer. The
+ * extension still never presses Send itself.
+ */
+export function watchWishComposerSend(
+  composer: OpenWishComposer,
+  onSend: () => void
+): boolean {
+  const send = findSendButtonForComposer(composer);
+  if (!send) return false;
+
+  if (send.dataset.aiReplySendWatch === "1") return true;
+  send.dataset.aiReplySendWatch = "1";
+  send.addEventListener(
+    "click",
+    () => {
+      // Let LinkedIn close/update the composer before we inspect the card.
+      setTimeout(onSend, 450);
+    },
+    true
+  );
+  return true;
+}
+
+/** Re-finds the like control that belongs to a Catch-up card. */
+export function findLikeControlForCard(
+  card: CatchupCard
+): HTMLElement | undefined {
+  const element = card.element;
+  if (element && element.isConnected) {
+    const direct = findLikeButton(element);
+    if (direct) return direct;
+
+    const parent = element.parentElement;
+    if (parent) {
+      const parentProfileLinks = parent.querySelectorAll("a[href*='/in/']").length;
+      if (parentProfileLinks <= 2) {
+        const fromParent = findLikeButton(parent);
+        if (fromParent) return fromParent;
+      }
+    }
+  }
+
+  // LinkedIn sometimes replaces the whole card DOM after sending. Find the
+  // card again by the person's profile link or name and locate its like icon.
+  const allButtons = Array.from(
+    document.querySelectorAll<HTMLElement>("button, [role='button']")
+  );
+  const likeButtons = allButtons.filter((button) => {
+    if (button.closest(".ai-reply-btn, .ai-reply-modal-container")) return false;
+    if (
+      button.closest(
+        "dialog[open], .artdeco-modal, .msg-overlay-conversation-bubble"
+      )
+    ) {
+      return false;
+    }
+    if (!isEditableVisible(button)) return false;
+    return /^(?:react\s+)?(?:like|unlike)(?:\s+\d+)?$/i.test(
+      actionLabel(button)
+    );
+  });
+
+  const normalizedName = normalizeLabel(card.name).toLowerCase();
+  const profileHref = card.profileUrl || "";
+  const profileSlug = usernameFromProfileHref(profileHref);
+
+  for (const button of likeButtons) {
+    let node: HTMLElement | null = button.parentElement;
+    for (let level = 0; level < 7 && node && node !== document.body; level++) {
+      const text = normalizeLabel(node.innerText || node.textContent || "").toLowerCase();
+      const nameMatches = Boolean(normalizedName && text.includes(normalizedName));
+      const profileMatches = Boolean(
+        profileSlug &&
+          Array.from(node.querySelectorAll<HTMLAnchorElement>("a[href*='/in/']")).some(
+            (anchor) => (anchor.getAttribute("href") || "").includes(profileSlug)
+          )
+      );
+
+      if (nameMatches || profileMatches) return button;
+      node = node.parentElement;
+    }
+  }
+
+  return undefined;
+}
+
+function usernameFromProfileHref(href: string): string | undefined {
+  const match = /\/in\/([^/?#]+)/i.exec(href);
+  return match ? match[1] : undefined;
+}
+
+/**
+ * Likes the post/update attached to a Catch-up card after its message has been
+ * sent. Skips when it is already liked so a manual like is never toggled off.
+ */
+export async function autoLikeCatchupCard(card: CatchupCard): Promise<boolean> {
+  const button = card.likeButton?.isConnected
+    ? card.likeButton
+    : findLikeControlForCard(card);
+  if (!button) return false;
+  if (isAlreadyLiked(button)) return false;
+
+  await humanPause(350, 800);
+  if (!button.isConnected || isAlreadyLiked(button)) return false;
+
+  try {
+    await humanClick(button);
+    return true;
+  } catch (error) {
+    console.warn("[Catchup] Could not like the post automatically:", error);
+    return false;
+  }
 }
 
 function scopeNamesRecipient(scope: HTMLElement, name: string): boolean {

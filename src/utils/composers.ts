@@ -40,6 +40,21 @@ export function isEditableAttribute(element: HTMLElement): boolean {
   return value === "" || value === "true" || value === "plaintext-only";
 }
 
+/**
+ * True when the element itself can receive text (a contenteditable, textarea
+ * or input), as opposed to a conversation wrapper used as a virtual target.
+ */
+export function isEditableComposerElement(element: HTMLElement | null): boolean {
+  if (!element) return false;
+  if (
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLInputElement
+  ) {
+    return true;
+  }
+  return isEditableAttribute(element);
+}
+
 /** Selectors that identify a surface, most specific first. */
 export const SURFACE_SELECTORS: Record<
   Exclude<ComposerSurface, "generic" | "greeting">,
@@ -593,12 +608,34 @@ const MESSAGE_COMPOSER_SELECTOR = [
   "[class*='msg-s-message-list'] [contenteditable]",
   "[class*='msg-overlay-conversation-bubble'] [contenteditable]",
   "[class*='msg-overlay-conversation-bubble'] textarea",
-  "[contenteditable][aria-label*='message' i]",
-  "[contenteditable][data-placeholder*='message' i]",
-  "[contenteditable][placeholder*='message' i]",
+  "[aria-label*='message' i]",
+  "[data-placeholder*='message' i]",
+  "[placeholder*='message' i]",
   "textarea[aria-label*='message' i]",
   "textarea[placeholder*='message' i]",
 ].join(", ");
+
+function isRenderedElement(element: HTMLElement): boolean {
+  if (!element.isConnected) return false;
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 && rect.height <= 0) return false;
+
+  try {
+    const style = window.getComputedStyle?.(element);
+    if (
+      style &&
+      (style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0")
+    ) {
+      return false;
+    }
+  } catch {
+    // getComputedStyle is optional in some embedded/test contexts.
+  }
+
+  return true;
+}
 
 function isVisibleEditable(element: HTMLElement): boolean {
   if (element.closest(".ai-reply-modal-container")) return false;
@@ -612,6 +649,20 @@ function isVisibleEditable(element: HTMLElement): boolean {
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 && rect.height <= 0) return false;
 
+  try {
+    const style = window.getComputedStyle?.(element);
+    if (
+      style &&
+      (style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0")
+    ) {
+      return false;
+    }
+  } catch {
+    // getComputedStyle is optional in some embedded/test contexts.
+  }
+
   const hint = `${element.getAttribute("aria-label") || ""} ${
     element.getAttribute("placeholder") || element.getAttribute("data-placeholder") || ""
   }`.toLowerCase();
@@ -619,17 +670,27 @@ function isVisibleEditable(element: HTMLElement): boolean {
   return !/search|filter|type to|find /.test(hint);
 }
 
+function isElementScope(scope: ParentNode): scope is HTMLElement {
+  return (
+    typeof (scope as HTMLElement).tagName === "string" &&
+    typeof (scope as HTMLElement).querySelectorAll === "function"
+  );
+}
+
+function isFakeInputElement(element: HTMLElement): boolean {
+  return element instanceof HTMLInputElement;
+}
+
 /**
  * Last-resort composer finder for a restyled chat window: locate a visible
  * Send button and walk up to the form that contains the editor.
  */
-function findComposerNearSendButton(): HTMLElement | null {
+function findComposerNearSendButton(root: ParentNode): HTMLElement | null {
   const buttons = Array.from(
-    document.querySelectorAll<HTMLElement>("button, [role='button']")
+    root.querySelectorAll<HTMLElement>("button, [role='button']")
   ).filter((button) => {
     if (button.closest(".ai-reply-modal-container")) return false;
-    const rect = button.getBoundingClientRect();
-    if (rect.width <= 0 && rect.height <= 0) return false;
+    if (!isRenderedElement(button)) return false;
     const label = (
       button.getAttribute("aria-label") ||
       button.textContent ||
@@ -647,7 +708,9 @@ function findComposerNearSendButton(): HTMLElement | null {
         scope.querySelectorAll<HTMLElement>("[contenteditable], textarea")
       ).find(
         (candidate) =>
-          !candidate.contains(send) && isVisibleEditable(candidate)
+          !candidate.contains(send) &&
+          !isFakeInputElement(candidate) &&
+          isVisibleEditable(candidate)
       );
       if (editable) return editable;
       scope = scope.parentElement;
@@ -657,34 +720,91 @@ function findComposerNearSendButton(): HTMLElement | null {
   return null;
 }
 
-export function findMessageComposer(): ComposerInfo | null {
+/**
+ * Finds the message composer inside a scope (the whole page or one chat
+ * window). Works without the editor having focus: it checks the known message
+ * selectors, the form around the editor, and finally walks up from Send.
+ */
+export function findMessageComposerInScope(
+  scope: ParentNode = document
+): ComposerInfo | null {
+  const root: ParentNode = isElementScope(scope) ? scope : document.body || document;
   const candidates: HTMLElement[] = [];
 
+  const add = (element: HTMLElement | null | undefined): void => {
+    if (element && !candidates.includes(element) && isVisibleEditable(element)) {
+      candidates.push(element);
+    }
+  };
+
   for (const node of Array.from(
-    document.querySelectorAll<HTMLElement>(MESSAGE_COMPOSER_SELECTOR)
+    root.querySelectorAll<HTMLElement>(MESSAGE_COMPOSER_SELECTOR)
   )) {
-    if (isVisibleEditable(node)) candidates.push(node);
+    add(node);
   }
 
-  // If class names or placeholders changed completely, the Send button still
-  // identifies the chat form. Walk up from it to the editor.
-  const nearSend = findComposerNearSendButton();
-  if (nearSend && !candidates.includes(nearSend)) {
-    candidates.push(nearSend);
+  // Modern/restyled chat forms: any editable inside the message form. A plain
+  // <form> is only trusted inside an already-identified conversation scope.
+  const scopedToWindow =
+    isElementScope(scope) &&
+    scope !== document.body &&
+    scope !== document.documentElement;
+  const formSelector = scopedToWindow
+    ? "[class*='msg-form'], form, [class*='chat-form'], [class*='message-form'], [class*='compose-form']"
+    : "[class*='msg-form'], [class*='chat-form'], [class*='message-form'], [class*='compose-form']";
+
+  for (const form of Array.from(
+    root.querySelectorAll<HTMLElement>(formSelector)
+  )) {
+    if (form.closest(".ai-reply-modal-container")) continue;
+    form
+      .querySelectorAll<HTMLElement>("[contenteditable], textarea, [role='textbox']")
+      .forEach((node) => {
+        if (!isFakeInputElement(node) && isEditableComposerElement(node)) add(node);
+      });
+  }
+
+  // Walk up from a visible Send control to the editor it submits.
+  const nearSend = findComposerNearSendButton(root);
+  if (nearSend) add(nearSend);
+
+  // Any visible textbox inside a message container that names itself as a chat.
+  for (const node of Array.from(
+    root.querySelectorAll<HTMLElement>("[role='textbox'], [contenteditable], textarea")
+  )) {
+    if (isFakeInputElement(node) || !isEditableComposerElement(node)) continue;
+    const hint = `${node.getAttribute("aria-label") || ""} ${
+      node.getAttribute("placeholder") ||
+      node.getAttribute("data-placeholder") ||
+      ""
+    }`.toLowerCase();
+    const inChatContainer = Boolean(
+      node.closest(
+        "[class*='msg-form'], [class*='chat'], [class*='message-form'], [class*='compose']"
+      )
+    );
+    if (/message|chat|reply|inmail/.test(hint) || inChatContainer) add(node);
+  }
+
+  // Scoped to an already-identified conversation window: as a last resort use
+  // any visible editable in it, so a completely renamed editor still works.
+  if (candidates.length === 0 && isElementScope(scope) && scope !== document.body) {
+    for (const node of Array.from(
+      scope.querySelectorAll<HTMLElement>("[contenteditable], textarea, [role='textbox']")
+    )) {
+      if (!isFakeInputElement(node) && isEditableComposerElement(node)) add(node);
+    }
   }
 
   if (candidates.length === 0) return null;
 
-  // Prefer the editor next to the Send button, then an open thread/overlay,
-  // then the innermost editor.
+  // Prefer an editor inside an open thread/overlay, then the innermost editor.
   const ranked = candidates
     .map((element) => {
       const pane = element.closest<HTMLElement>(
-        ".msg-thread, [class*='msg-thread'], [class*='msg-overlay-conversation-bubble'], [class*='msg-s-message-list'], [class*='message-thread']"
+        ".msg-thread, [class*='msg-thread'], [class*='msg-overlay-conversation-bubble'], [class*='msg-s-message-list'], [class*='message-thread'], [class*='chat-window']"
       );
-      const nested = element.querySelector(
-        "[contenteditable], textarea"
-      );
+      const nested = element.querySelector("[contenteditable], textarea");
       const score = (pane ? 2 : 0) + (nested ? 0 : 1);
       return { element, score };
     })
@@ -693,7 +813,7 @@ export function findMessageComposer(): ComposerInfo | null {
   const element = ranked[ranked.length - 1].element;
   const container =
     element.closest<HTMLElement>(
-      "[class*='msg-form'], .msg-overlay-conversation-bubble"
+      "[class*='msg-form'], .msg-overlay-conversation-bubble, [class*='chat-form'], [class*='message-form'], [class*='compose-form']"
     ) ||
     element.parentElement ||
     element;
@@ -704,6 +824,154 @@ export function findMessageComposer(): ComposerInfo | null {
     surface: "message",
     label: "AI Reply",
   };
+}
+
+export function findMessageComposer(): ComposerInfo | null {
+  return findMessageComposerInScope(document);
+}
+
+/** Could this element be the top-level wrapper of one chat window? */
+function hasMessageWindowToken(element: HTMLElement): boolean {
+  const tokens = (element.getAttribute("class") || "")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return tokens.some(
+    (token) =>
+      /^msg-overlay-conversation-bubble(?:$|--|__)/.test(token) ||
+      (/^msg-thread(?:$|--)/.test(token) && !token.startsWith("msg-thread__")) ||
+      /^message-thread(?:$|--)/.test(token) ||
+      /^msg-s-message-list(?:$|--)/.test(token)
+  );
+}
+
+function climbToMessageWindow(node: HTMLElement): HTMLElement {
+  let current: HTMLElement | null = node;
+
+  for (
+    let level = 0;
+    level < 7 && current && current !== document.body && current !== document.documentElement;
+    level++
+  ) {
+    if (hasMessageWindowToken(current)) return current;
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent || parent === document.body) break;
+
+    const parentHasHeader = Boolean(
+      parent.querySelector(
+        "a[href*='/in/'], [class*='header'], [class*='msg-entity-lockup'], [class*='profile'], img[alt], [role='heading']"
+      )
+    );
+    const parentHasEditor = Boolean(
+      parent.querySelector("[contenteditable], textarea")
+    );
+    if (parentHasHeader && parentHasEditor) return parent;
+
+    current = parent;
+  }
+
+  return node.parentElement && node.parentElement !== document.body
+    ? node.parentElement
+    : node;
+}
+
+export interface MessageWindowInfo {
+  root: HTMLElement;
+  composer: ComposerInfo | null;
+}
+
+/**
+ * Finds every open chat window, independent of whether its message box can be
+ * detected or focused. LinkedIn renders a "Messaging" page thread, floating
+ * chat overlays, and restyled variants; all of them get their own trigger.
+ */
+export function findMessageWindows(): MessageWindowInfo[] {
+  const raw: HTMLElement[] = [];
+
+  const add = (element: HTMLElement | null | undefined): void => {
+    if (!element || raw.includes(element)) return;
+    if (element.closest(".ai-reply-modal-container")) return;
+    if (element === document.body || element === document.documentElement) return;
+    if (/(?:^|\s|-)minimized(?:\s|$)/i.test(element.getAttribute("class") || "")) {
+      return;
+    }
+    if (!isRenderedElement(element)) return;
+    raw.push(element);
+  };
+
+  // Known wrappers for the main thread and the floating chat overlays.
+  for (const node of Array.from(
+    document.querySelectorAll<HTMLElement>(
+      ".msg-overlay-conversation-bubble, [class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='message-thread'], [class*='msg-s-message-list']"
+    )
+  )) {
+    if (!hasMessageWindowToken(node)) continue;
+    add(climbToMessageWindow(node));
+  }
+
+  // Restyled chat surfaces: message forms that contain an editor.
+  for (const form of Array.from(
+    document.querySelectorAll<HTMLElement>(
+      "[class*='msg-form'], [class*='chat-form'], [class*='message-form'], [class*='compose-form']"
+    )
+  )) {
+    if (form.closest(".ai-reply-modal-container")) continue;
+    if (!isRenderedElement(form)) continue;
+    const hasEditor = Boolean(
+      form.querySelector("[contenteditable], textarea")
+    );
+    if (!hasEditor) continue;
+    add(climbToMessageWindow(form));
+  }
+
+  // Restyled Send buttons identify a chat window even when no class names do.
+  for (const button of Array.from(
+    document.querySelectorAll<HTMLElement>("button, [role='button']")
+  )) {
+    if (button.closest(".ai-reply-modal-container")) continue;
+    if (!isRenderedElement(button)) continue;
+    const label = (
+      button.getAttribute("aria-label") ||
+      button.textContent ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!/^send(?:\s+message)?$/i.test(label)) continue;
+    const scope = climbToMessageWindow(button);
+    if (scope && scope.querySelector("[contenteditable], textarea")) add(scope);
+  }
+
+  // Standalone message editors that expose a message placeholder.
+  for (const editor of Array.from(
+    document.querySelectorAll<HTMLElement>(
+      ".msg-form__contenteditable, [aria-label*='message' i], [placeholder*='message' i], [data-placeholder*='message' i]"
+    )
+  )) {
+    if (editor.closest(".ai-reply-modal-container")) continue;
+    if (!isEditableComposerElement(editor)) continue;
+    if (!isVisibleEditable(editor)) continue;
+    add(climbToMessageWindow(editor));
+  }
+
+  // Keep the outermost wrapper for nested matches (thread inside overlay).
+  const roots = raw.filter(
+    (element) =>
+      !raw.some((other) => other !== element && other.contains(element))
+  );
+
+  const windows: MessageWindowInfo[] = [];
+  for (const root of roots) {
+    const composer = findMessageComposerInScope(root);
+    const hasContent =
+      Boolean(composer) ||
+      Boolean(root.querySelector("a[href*='/in/']")) ||
+      (root.textContent || "").trim().length > 0;
+    if (!hasContent) continue;
+    windows.push({ root, composer });
+  }
+
+  return windows;
 }
 
 /**
@@ -789,41 +1057,21 @@ function findCommentTrigger(container: HTMLElement): HTMLElement | null {
   );
 }
 
-/**
- * Pulls the conversation text out of a messaging thread.
- */
-function extractMessageThread(element: HTMLElement): {
+interface MessageThreadContext {
   contextText: string;
   recipientName?: string;
-} {
-  let root =
-    element.closest<HTMLElement>(
-      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='msg-conversations-container__convo-item'], [class*='msg-conversation'], [class*='msg-s-message-list'], [class*='message-thread']"
-    ) ||
-    element.closest<HTMLElement>("[class*='msg-form']")?.parentElement ||
-    element.parentElement;
+  mention?: MentionTarget;
+}
 
-  if (!root) return { contextText: "" };
-
-  // A completely restyled chat form may sit in a wrapper with no message
-  // classes. Climb a few levels until a block with message-like children is
-  // found, so the reply is still grounded in the conversation.
-  if ((root.textContent || "").trim().length < 40) {
-    let node = root.parentElement;
-    for (let level = 0; level < 5 && node && node !== document.body; level++) {
-      const messageLike = node.querySelectorAll(
-        "[class*='message'], [class*='event-listitem'], [class*='bubble'], [class*='thread']"
-      ).length;
-
-      if (messageLike > 0) {
-        root = node;
-        break;
-      }
-
-      node = node.parentElement;
-    }
-  }
-
+/**
+ * Reads the messages, the recipient's name and their profile link from one
+ * conversation window/root. Kept separate from the composer so the trigger
+ * works even when LinkedIn has not rendered or focused the message box.
+ */
+function readMessageThreadContext(
+  root: HTMLElement,
+  excludeElement?: HTMLElement | null
+): MessageThreadContext {
   // LinkedIn has used several body classes for messages over time.
   const nodes = Array.from(
     root.querySelectorAll<HTMLElement>(
@@ -847,7 +1095,7 @@ function extractMessageThread(element: HTMLElement): {
   const nodeSet = new Set(nodes);
   const bodies = nodes
     // Never read the composer or anything that contains it.
-    .filter((node) => !node.contains(element))
+    .filter((node) => !excludeElement || !node.contains(excludeElement))
     .filter((node) => !node.closest("[class*='msg-form']"))
     // Prefer the innermost body so a wrapper and its child are not counted twice.
     .filter(
@@ -879,6 +1127,8 @@ function extractMessageThread(element: HTMLElement): {
     "[class*='entity-lockup__title']",
   ];
   let recipientName: string | undefined;
+  let recipientAnchor: HTMLAnchorElement | null = null;
+
   for (const selector of nameSelectors) {
     const node = root.querySelector<HTMLElement>(selector);
     const name = cleanMentionName(
@@ -886,14 +1136,67 @@ function extractMessageThread(element: HTMLElement): {
     );
     if (name) {
       recipientName = name;
+      recipientAnchor =
+        node?.closest<HTMLAnchorElement>("a[href*='/in/']") ||
+        node?.querySelector<HTMLAnchorElement>("a[href*='/in/']") ||
+        null;
       break;
+    }
+  }
+
+  // The header may carry the profile link separately from the title node.
+  const header = root.querySelector<HTMLElement>(
+    "[class*='msg-overlay-bubble-header'], [class*='msg-thread__link-to-profile'], [class*='msg-entity-lockup'], [class*='thread-header'], [class*='conversation-header'], [class*='chat-header'], header"
+  );
+  if (!recipientAnchor) {
+    recipientAnchor =
+      header?.querySelector<HTMLAnchorElement>("a[href*='/in/']") || null;
+  }
+
+  // Restyled headers may not use any of the class names above. Read the first
+  // heading / name label in the header block.
+  if (!recipientName && header) {
+    const headingNodes = Array.from(
+      header.querySelectorAll<HTMLElement>(
+        "h1, h2, h3, h4, strong, [class*='title'], [class*='name']"
+      )
+    ).slice(0, 8);
+    for (const headingNode of headingNodes) {
+      const raw = headingNode.textContent || headingNode.getAttribute("aria-label") || "";
+      const headingName = cleanMentionName(cleanText(raw, 120));
+      if (headingName) {
+        recipientName = headingName;
+        if (!recipientAnchor) {
+          recipientAnchor =
+            headingNode.closest<HTMLAnchorElement>("a[href*='/in/']") ||
+            headingNode.querySelector<HTMLAnchorElement>("a[href*='/in/']") ||
+            null;
+        }
+        break;
+      }
+    }
+
+    if (!recipientName) {
+      const imageAlt = header
+        .querySelector<HTMLImageElement>("img[alt]")
+        ?.getAttribute("alt");
+      const altName = cleanMentionName(cleanText(imageAlt || "", 120));
+      if (altName) {
+        recipientName = altName;
+        if (!recipientAnchor) {
+          recipientAnchor =
+            header.querySelector<HTMLAnchorElement>("a[href*='/in/']") || null;
+        }
+      }
     }
   }
 
   // The header may be rendered outside the thread block. The first profile
   // link in the thread is still the person being answered.
   if (!recipientName) {
-    const anchor = root.querySelector<HTMLAnchorElement>("a[href*='/in/']");
+    const anchor =
+      recipientAnchor || root.querySelector<HTMLAnchorElement>("a[href*='/in/']");
+    recipientAnchor = anchor;
     recipientName = cleanMentionName(
       cleanText(
         anchor?.textContent ||
@@ -902,6 +1205,32 @@ function extractMessageThread(element: HTMLElement): {
         120
       )
     );
+  }
+
+  // If the name came from the header copy but not from a link, find the profile
+  // link on the same person so the @username form is available too.
+  if (recipientName && !recipientAnchor) {
+    const lowerName = recipientName.toLowerCase();
+    for (const anchor of Array.from(
+      root.querySelectorAll<HTMLAnchorElement>("a[href*='/in/']")
+    )) {
+      const anchorName = cleanMentionName(
+        cleanText(
+          anchor.textContent || anchor.querySelector("img")?.getAttribute("alt") || "",
+          120
+        )
+      );
+      if (!anchorName) continue;
+      const lowerAnchor = anchorName.toLowerCase();
+      if (
+        lowerAnchor === lowerName ||
+        lowerAnchor.includes(lowerName) ||
+        lowerName.includes(lowerAnchor)
+      ) {
+        recipientAnchor = anchor;
+        break;
+      }
+    }
   }
 
   // A restyled layout may expose the name only in the active conversation row.
@@ -945,7 +1274,91 @@ function extractMessageThread(element: HTMLElement): {
     contextText = cleanText(getEditableText(root), 1500);
   }
 
-  return { contextText, recipientName };
+  const username = usernameFromProfileUrl(
+    recipientAnchor?.getAttribute("href")
+  );
+  const mention: MentionTarget | undefined =
+    recipientName || username
+      ? { name: recipientName, username }
+      : undefined;
+
+  return { contextText, recipientName, mention };
+}
+
+/**
+ * Pulls the conversation text out of a messaging thread.
+ */
+function extractMessageThread(
+  element: HTMLElement,
+  rootOverride?: HTMLElement
+): MessageThreadContext {
+  let root =
+    rootOverride ||
+    element.closest<HTMLElement>(
+      "[class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='msg-conversations-container__convo-item'], [class*='msg-conversation'], [class*='msg-s-message-list'], [class*='message-thread']"
+    ) ||
+    element.closest<HTMLElement>("[class*='msg-form']")?.parentElement ||
+    element.parentElement;
+
+  if (!root) return { contextText: "" };
+
+  // A completely restyled chat form may sit in a wrapper with no message
+  // classes. Climb a few levels until a block with message-like children is
+  // found, so the reply is still grounded in the conversation.
+  if (!rootOverride && (root.textContent || "").trim().length < 40) {
+    let node = root.parentElement;
+    for (let level = 0; level < 5 && node && node !== document.body; level++) {
+      const messageLike = node.querySelectorAll(
+        "[class*='message'], [class*='event-listitem'], [class*='bubble'], [class*='thread']"
+      ).length;
+
+      if (messageLike > 0) {
+        root = node;
+        break;
+      }
+
+      node = node.parentElement;
+    }
+  }
+
+  return readMessageThreadContext(root, rootOverride ? null : element);
+}
+
+/**
+ * Context for a whole conversation window: reads the message history and the
+ * recipient without needing the message composer to be found or focused.
+ */
+export function getMessageWindowContext(root: HTMLElement): ComposerContext {
+  const composer = findMessageComposerInScope(root);
+  const { contextText, recipientName, mention: threadMention } =
+    readMessageThreadContext(root, composer?.element ?? null);
+  const draft = composer
+    ? cleanText(getEditableText(composer.element), 1500)
+    : "";
+  const selection = contextText ? "" : getSelectionText(1500);
+
+  if (!contextText && !recipientName && !selection && !draft) {
+    return {
+      contextText: "",
+      surface: "message",
+      mode: "compose",
+      error:
+        "Could not read any messages in this conversation window. Open a conversation and try again.",
+    };
+  }
+
+  const mention =
+    threadMention || (recipientName ? { name: recipientName } : undefined);
+
+  return {
+    contextText: contextText || selection || draft,
+    surface: "message",
+    mode: contextText || draft ? "reply" : "compose",
+    authorName: recipientName,
+    recipientName,
+    mention,
+    draft: draft || undefined,
+  };
 }
 
 /**
@@ -1528,7 +1941,11 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
   }
 
   if (surface === "message") {
-    const { contextText, recipientName } = extractMessageThread(element);
+    const {
+      contextText,
+      recipientName,
+      mention: threadMention,
+    } = extractMessageThread(element);
     const selection = contextText ? "" : getSelectionText(1500);
 
     if (!contextText && !recipientName && !selection && !draft) {
@@ -1540,16 +1957,19 @@ export function getComposerContext(composer: ComposerInfo): ComposerContext {
           "Could not read this conversation. Open the thread (or select the message you are replying to) and try again.",
       };
     }
+
+    const resolvedMention =
+      findMentionTarget(element, surface) || threadMention;
     return {
       contextText: contextText || selection || draft,
       surface,
       mode: contextText || draft ? "reply" : "compose",
+      authorName: recipientName,
       recipientName,
       // The header name still gives us a usable mention when the profile link
       // that carries the username is missing.
       mention:
-        findMentionTarget(element, surface) ||
-        (recipientName ? { name: recipientName } : undefined),
+        resolvedMention || (recipientName ? { name: recipientName } : undefined),
       draft: draft || undefined,
     };
   }

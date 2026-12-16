@@ -24,7 +24,7 @@ const UI_NOISE = [
   // Our own injected UI: without this the model sees "Generating..." and
   // "AI Reply" in the context and replies to the placeholder instead of the post.
   /\bgenerating\s*\.{0,3}/gi,
-  /\bAI (?:Reply|Note|Draft|Greeting|Generated Reply)\b/g,
+  /\bAI (?:Reply|Note|Draft|Greeting|Wish|Comment|Generated Reply)\b/g,
   /\bRegenerate\b/g,
   /Usage: \d+\/\d+/g,
 ];

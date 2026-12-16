@@ -60,6 +60,14 @@ function buildSurfaceInstruction(
   charLimit: number,
   contextText: string
 ): string {
+  if (mode === "reframe") {
+    return `Rewrite and reframe the prefilled LinkedIn message in CONTEXT so it reads fresh, warm and personal.
+Keep the same occasion and concrete facts from the prefilled message (role, company, milestone, years).
+Do not invent names, companies, dates or numbers that are not in the prefilled message.
+1-3 natural sentences, no hashtags, no links, no signature, no generic filler.
+Keep it under ${charLimit} characters.`;
+  }
+
   switch (surface) {
     case "invite":
       return `Write a LinkedIn connection request note from the user to the person described below.
