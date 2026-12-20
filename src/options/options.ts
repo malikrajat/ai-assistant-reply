@@ -36,6 +36,7 @@ let rateLimitInput: HTMLInputElement;
 let rateLimitValue: HTMLElement;
 let stealthModeCheckbox: HTMLInputElement;
 let floatingButtonCheckbox: HTMLInputElement;
+let autoDraftUnreadCheckbox: HTMLInputElement;
 let mentionRecipientCheckbox: HTMLInputElement;
 let mentionStyleSelect: HTMLSelectElement;
 let mentionStyleGroup: HTMLElement;
@@ -101,6 +102,7 @@ function getDOMElements(): void {
   rateLimitValue = document.getElementById("rateLimitValue") as HTMLElement;
   stealthModeCheckbox = document.getElementById("stealthMode") as HTMLInputElement;
   floatingButtonCheckbox = document.getElementById("floatingButton") as HTMLInputElement;
+  autoDraftUnreadCheckbox = document.getElementById("autoDraftUnread") as HTMLInputElement;
   mentionRecipientCheckbox = document.getElementById("mentionRecipient") as HTMLInputElement;
   mentionStyleSelect = document.getElementById("mentionStyle") as HTMLSelectElement;
   mentionStyleGroup = document.getElementById("mentionStyleGroup") as HTMLElement;
@@ -156,6 +158,7 @@ function setupEventListeners(): void {
     rateLimitInput,
     stealthModeCheckbox,
     floatingButtonCheckbox,
+    autoDraftUnreadCheckbox,
     mentionRecipientCheckbox,
     mentionStyleSelect,
   ];
@@ -208,6 +211,9 @@ async function loadSettingsToUI(): Promise<void> {
 
     // Floating quick button
     floatingButtonCheckbox.checked = settings.floatingButton ?? true;
+
+    // Auto-draft unread conversations
+    autoDraftUnreadCheckbox.checked = settings.autoDraftUnread ?? true;
 
     // Recipient @mention
     mentionRecipientCheckbox.checked = settings.mentionRecipient ?? true;
@@ -282,6 +288,7 @@ async function saveSettingsFromUI(): Promise<void> {
       rateLimit,
       stealthMode: stealthModeCheckbox.checked,
       floatingButton: floatingButtonCheckbox.checked,
+      autoDraftUnread: autoDraftUnreadCheckbox.checked,
       mentionRecipient: mentionRecipientCheckbox.checked,
       mentionStyle: mentionStyleSelect.value as UserSettings["mentionStyle"],
     };
@@ -486,6 +493,7 @@ async function testAPIConnection(): Promise<void> {
       rateLimit: 50,
       stealthMode: true,
       floatingButton: true,
+      autoDraftUnread: true,
     };
 
     // Make a test API call

@@ -39,6 +39,7 @@ export interface UserSettings {
   rateLimit: number;
   stealthMode: boolean; // Enable typing simulation
   floatingButton: boolean; // Show the quick "✨" button next to any text box
+  autoDraftUnread: boolean; // Draft a reply when an unread conversation is opened
   mentionRecipient: boolean; // Tag the recipient with an @mention in comments and messages
   mentionStyle: MentionStyle; // "@Name" (LinkedIn's own form) or "@username"
 }
@@ -63,6 +64,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   rateLimit: 50,
   stealthMode: true,
   floatingButton: true,
+  autoDraftUnread: true,
   mentionRecipient: true,
   mentionStyle: "name"
 };
@@ -84,8 +86,11 @@ export type ComposerSurface =
   | 'post'
   | 'generic';
 
-/** Reply to someone else's text, or compose something new. */
-export type GenerationMode = 'reply' | 'compose';
+/**
+ * Reply to someone else's text, compose something new, or reframe (polish)
+ * text that is already prefilled in a composer.
+ */
+export type GenerationMode = 'reply' | 'compose' | 'reframe';
 
 // A detected text box the assistant can attach to
 export interface ComposerInfo {
@@ -93,6 +98,12 @@ export interface ComposerInfo {
   container: HTMLElement; // surrounding block used for button placement
   surface: ComposerSurface;
   label: string; // short label for the inline button
+  /**
+   * The conversation window this composer belongs to (messaging). The composer
+   * itself is resolved lazily from this window at Insert time, so generating
+   * never depends on the message box being focused or even rendered yet.
+   */
+  windowRoot?: HTMLElement;
 }
 
 // The context gathered for a composer before calling the LLM
@@ -127,6 +138,8 @@ export interface GenerateReplyRequest {
     recipientName?: string;
     /** Recipient of the text, used by the service worker to add the @mention. */
     mention?: MentionTarget;
+    /** Force the @mention even when the global mention toggle is off. */
+    requireMention?: boolean;
     draft?: string;
   };
 }

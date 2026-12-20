@@ -151,6 +151,14 @@ class FakeClassList {
     names.forEach((name) => set.delete(name));
     this.element.className = [...set].join(" ");
   }
+  toggle(name, force) {
+    const set = this.set;
+    const shouldAdd = force === undefined ? !set.has(name) : Boolean(force);
+    if (shouldAdd) set.add(name);
+    else set.delete(name);
+    this.element.className = [...set].join(" ");
+    return shouldAdd;
+  }
 }
 
 class FakeShadowRoot {
@@ -269,6 +277,14 @@ class FakeElement {
     this.children.push(child);
     return child;
   }
+  insertBefore(newNode, referenceNode) {
+    const index = this.children.indexOf(referenceNode);
+    newNode.parentElement = this;
+    if (index === -1) this.children.push(newNode);
+    else this.children.splice(index, 0, newNode);
+    return newNode;
+  }
+  scrollIntoView() {}
   remove() {
     if (this.parentElement) {
       this.parentElement.children = this.parentElement.children.filter(
@@ -436,16 +452,19 @@ const windowStub = {
   },
   removeEventListener() {},
   getSelection: () => documentStub.getSelection(),
+  setTimeout: (...args) => setTimeout(...args),
+  clearTimeout: (...args) => clearTimeout(...args),
 };
 
 const sentMessages = [];
 const REPLY_TEXT =
   "Thanks for sharing this - the hiring angle really resonates.";
+const localStore = {};
 
 const chromeStub = {
   runtime: {
     lastError: undefined,
-    getManifest: () => ({ version: "1.2.3" }),
+    getManifest: () => ({ version: "1.4.0" }),
     sendMessage(message, callback) {
       sentMessages.push(message);
       if (message.type === "GET_SETTINGS") {
@@ -457,6 +476,7 @@ const chromeStub = {
             rateLimit: 50,
             stealthMode: true,
             floatingButton: true,
+            autoDraftUnread: true,
           },
         });
       } else if (message.type === "GENERATE_REPLY") {
@@ -465,7 +485,20 @@ const chromeStub = {
     },
     onMessage: { addListener() {} },
   },
-  storage: { onChanged: { addListener() {} } },
+  storage: {
+    onChanged: { addListener() {} },
+    local: {
+      async get(key) {
+        return { [key]: localStore[key] };
+      },
+      async set(values) {
+        Object.assign(localStore, values);
+      },
+      async remove(key) {
+        delete localStore[key];
+      },
+    },
+  },
 };
 
 // ------------------------------------------------------------- fake LinkedIn --
@@ -805,7 +838,122 @@ const junkLabels = documentStub.createElement("span");
 junkLabels.textContent = "Like Comment Share Repost Send";
 junkBox.appendChild(junkLabels);
 
+// An unread conversation from the messaging list. Opening it should draft one
+// reply into its composer; the Send control must never be pressed.
+const unreadThread = documentStub.createElement("div");
+unreadThread.className = "msg-thread";
+body.appendChild(unreadThread);
+
+const unreadMessage = documentStub.createElement("div");
+unreadMessage.className = "msg-s-event-listitem__body";
+unreadMessage.textContent =
+  "Following up on the platform engineering role - are you free for a quick call this week?";
+unreadThread.appendChild(unreadMessage);
+
+const unreadHeader = documentStub.createElement("div");
+unreadHeader.className = "msg-overlay-bubble-header";
+unreadThread.appendChild(unreadHeader);
+
+const unreadHeaderLink = documentStub.createElement("a");
+unreadHeaderLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/in/priya-sharma/"
+);
+unreadHeader.appendChild(unreadHeaderLink);
+
+const unreadHeaderTitle = documentStub.createElement("h2");
+unreadHeaderTitle.className = "msg-overlay-bubble-header__title";
+unreadHeaderTitle.textContent = "Priya Sharma";
+unreadHeaderLink.appendChild(unreadHeaderTitle);
+
+const unreadForm = documentStub.createElement("div");
+unreadForm.className = "msg-form";
+unreadThread.appendChild(unreadForm);
+
+const unreadEditor = documentStub.createElement("div");
+unreadEditor.className = "msg-form__contenteditable";
+unreadEditor.setAttribute("contenteditable", "true");
+unreadForm.appendChild(unreadEditor);
+
+let autoDraftClickedSend = false;
+const unreadSend = documentStub.createElement("button");
+unreadSend.className = "msg-form__send-button";
+unreadSend.textContent = "Send";
+unreadSend.addEventListener("click", () => {
+  autoDraftClickedSend = true;
+});
+unreadForm.appendChild(unreadSend);
+
+const unreadListItem = documentStub.createElement("li");
+unreadListItem.className =
+  "msg-conversations-container__convo-item " +
+  "msg-conversations-container__convo-item--unread";
+const unreadListLink = documentStub.createElement("a");
+unreadListLink.setAttribute(
+  "href",
+  "https://www.linkedin.com/messaging/thread/2-unread-auto-draft/"
+);
+unreadListLink.textContent =
+  "Priya Sharma - Following up on the platform engineering role";
+unreadListItem.appendChild(unreadListLink);
+body.appendChild(unreadListItem);
+
+// A restyled chat window with no msg-* classes at all. The only way to find
+// the editor is to walk up from the Send button, and the thread context must
+// still come from the surrounding bubble.
+const weirdThread = documentStub.createElement("div");
+weirdThread.className = "new-chat-surface";
+body.appendChild(weirdThread);
+
+const weirdHeader = documentStub.createElement("div");
+weirdHeader.className = "new-chat-header";
+weirdThread.appendChild(weirdHeader);
+
+const weirdProfile = documentStub.createElement("a");
+weirdProfile.setAttribute("href", "https://www.linkedin.com/in/priya-sharma/");
+weirdProfile.textContent = "Priya Sharma";
+weirdHeader.appendChild(weirdProfile);
+
+const weirdBubble = documentStub.createElement("div");
+weirdBubble.className = "new-chat-bubble";
+weirdBubble.textContent =
+  "Can we walk through the migration timeline on a short call?";
+weirdThread.appendChild(weirdBubble);
+
+const weirdForm = documentStub.createElement("div");
+weirdForm.className = "new-chat-form";
+weirdThread.appendChild(weirdForm);
+
+const weirdEditor = documentStub.createElement("div");
+weirdEditor.className = "new-chat-editor";
+weirdEditor.setAttribute("contenteditable", "true");
+weirdForm.appendChild(weirdEditor);
+
+const weirdSend = documentStub.createElement("button");
+weirdSend.setAttribute("aria-label", "Send");
+weirdSend.textContent = "Send";
+weirdForm.appendChild(weirdSend);
+
 // ------------------------------------------------------------------- runner --
+
+const observers = [];
+class FakeMutationObserver {
+  constructor(callback) {
+    this.callback = callback;
+    observers.push(this);
+  }
+  observe() {}
+  disconnect() {}
+}
+function triggerMutations() {
+  observers.forEach((observer) => {
+    try {
+      observer.callback([]);
+    } catch {
+      // Ignore observer callback errors in the stub.
+    }
+  });
+}
 
 const sandbox = {
   console: sandboxConsole,
@@ -813,15 +961,13 @@ const sandbox = {
   window: windowStub,
   chrome: chromeStub,
   navigator: { clipboard: { writeText: async () => {} } },
-  MutationObserver: class {
-    observe() {}
-    disconnect() {}
-  },
+  MutationObserver: FakeMutationObserver,
   Event: FakeEvent,
   InputEvent: FakeEvent,
   KeyboardEvent: FakeEvent,
   HTMLTextAreaElement: FakeTextArea,
   HTMLInputElement: FakeInput,
+  URL,
   setTimeout,
   clearTimeout,
 };
@@ -851,13 +997,32 @@ async function waitFor(condition, timeout = 3000) {
   return false;
 }
 
+async function waitForValue(read, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = read();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
 async function main() {
   console.log("Content script smoke test\n");
 
   const code = readFileSync(bundlePath, "utf8");
+  const manifest = JSON.parse(
+    readFileSync(resolve(rootDir, "dist/manifest.json"), "utf8")
+  );
+  const contentScriptEntry = manifest.content_scripts?.[0];
 
   check("bundle has no static import statements", !/\bimport\s*[{('"]/.test(code));
   check("bundle has no dynamic import()", !/\bimport\(/.test(code));
+  check(
+    "content script is injected into LinkedIn frames (messaging iframe)",
+    contentScriptEntry?.all_frames === true,
+    `(all_frames: ${contentScriptEntry?.all_frames})`
+  );
 
   vm.runInNewContext(code, vm.createContext(sandbox), {
     filename: "dist/contentScript.js",
@@ -963,6 +1128,18 @@ async function main() {
       )
     );
     check("greeting modal generates with the greeting prompt", sent);
+
+    const greetingModals = body.querySelectorAll(".ai-reply-modal-container");
+    const greetingReview = greetingModals[greetingModals.length - 1];
+    check(
+      "review dialog never offers an auto-submit action",
+      Boolean(
+        greetingReview?.shadowRoot &&
+          !/data-action="(?:send|post)"/.test(
+            greetingReview.shadowRoot.innerHTML || ""
+          )
+      )
+    );
   }
 
   // Messaging: the conversation above the box is the context.
@@ -1189,6 +1366,153 @@ async function main() {
     }
   }
 
+  // Unread auto-draft: opening a conversation from the unread list must only
+  // prepare a reviewable draft. Nothing reaches the message box until Insert is
+  // approved, and Send is never pressed.
+  // Run this before the shortcut test, which leaves a review modal open.
+  body.querySelectorAll(".ai-reply-modal-container").forEach((modal) => {
+    modal.remove();
+  });
+
+  windowStub.location = {
+    href: "https://www.linkedin.com/messaging/thread/2-unread-auto-draft/",
+  };
+  documentStub.dispatch("click", makeEvent("click", unreadListLink));
+
+  const autoDraftModalShown = await waitFor(
+    () => body.querySelector(".ai-reply-modal-container") !== null,
+    8000
+  );
+  check(
+    "opening an unread conversation opens the review dialog",
+    autoDraftModalShown
+  );
+  check(
+    "auto-draft does not write into the message box before approval",
+    normalize(unreadEditor.textContent) === ""
+  );
+
+  const autoDraftModal = body.querySelector(".ai-reply-modal-container");
+  if (autoDraftModal && autoDraftModal.shadowRoot) {
+    check(
+      "auto-draft review dialog has no auto-submit action",
+      !/data-action="(?:send|post)"/.test(
+        autoDraftModal.shadowRoot.innerHTML || ""
+      )
+    );
+
+    const insertButton = autoDraftModal.shadowRoot.querySelector(
+      '[data-action="insert"]'
+    );
+    insertButton.dispatch("click", makeEvent("click", insertButton));
+  } else {
+    check("auto-draft review dialog has an Insert action", false);
+  }
+
+  const autoDrafted = await waitFor(
+    () => normalize(unreadEditor.textContent) === normalize(REPLY_TEXT),
+    8000
+  );
+  check(
+    "approving Insert writes the draft into the message box",
+    autoDrafted,
+    `(editor: "${unreadEditor.textContent}")`
+  );
+  check(
+    "auto-draft never presses Send",
+    autoDraftClickedSend === false
+  );
+
+  // Re-opening the same unread conversation must not burn a second request or
+  // reopen the review dialog.
+  unreadEditor.textContent = "";
+  const autoRequestsBefore = sentMessages.filter(
+    (message) => message.type === "GENERATE_REPLY"
+  ).length;
+  documentStub.dispatch("click", makeEvent("click", unreadListLink));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const autoRequestsAfter = sentMessages.filter(
+    (message) => message.type === "GENERATE_REPLY"
+  ).length;
+
+  check(
+    "re-opening the same unread conversation does not draft twice",
+    autoRequestsAfter === autoRequestsBefore,
+    `(${autoRequestsAfter - autoRequestsBefore} extra request(s))`
+  );
+
+  // Hide the classic composers so the restyled chat window is the only visible
+  // one; the trigger must find its editor by walking up from the Send button.
+  const hiddenRect = {
+    width: 0,
+    height: 0,
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  };
+  [messageEditor, noisyEditor, unreadEditor].forEach((editor) => {
+    editor._rect = { ...hiddenRect };
+  });
+
+  // Dedicated chat-window trigger: a visible AI Reply button on the Messaging
+  // page must still work when the generic composer scan misses the editor.
+  const fixedTriggerShown = await waitFor(
+    () => body.querySelector(".ai-reply-msg-fixed") !== null,
+    4000
+  );
+  check(
+    "messaging page exposes a fixed AI Reply trigger",
+    fixedTriggerShown
+  );
+
+  const fixedTrigger = body.querySelector(".ai-reply-msg-fixed");
+  if (fixedTrigger) {
+    const before = sentMessages.filter(
+      (message) => message.type === "GENERATE_REPLY"
+    ).length;
+    fixedTrigger.click();
+
+    const requested = await waitFor(
+      () =>
+        sentMessages.filter((message) => message.type === "GENERATE_REPLY")
+          .length > before,
+      4000
+    );
+    check("chat-window trigger generates a reply", requested);
+
+    const chatRequest = sentMessages
+      .filter((message) => message.type === "GENERATE_REPLY")
+      .slice(-1)[0];
+
+    check(
+      "chat-window trigger reads the restyled conversation",
+      /migration timeline/i.test(chatRequest?.payload?.postText || ""),
+      `(context: ${chatRequest?.payload?.postText || ""})`
+    );
+    check(
+      "chat-window trigger resolves the recipient for @tagging",
+      chatRequest?.payload?.mention?.name === "Priya Sharma",
+      `(mention: ${JSON.stringify(chatRequest?.payload?.mention)})`
+    );
+    check(
+      "chat-window trigger can use the profile username for @tagging",
+      chatRequest?.payload?.mention?.username === "priya-sharma",
+      `(mention: ${JSON.stringify(chatRequest?.payload?.mention)})`
+    );
+
+    const manualModals = body.querySelectorAll(".ai-reply-modal-container");
+    const manualModal = manualModals[manualModals.length - 1];
+    if (manualModal && manualModal.shadowRoot) {
+      const closeBtn = manualModal.shadowRoot.querySelector(
+        '[data-action="close"]'
+      );
+      closeBtn.dispatch("click", makeEvent("click", closeBtn));
+    }
+  }
+
+  windowStub.location = undefined;
+
   if (commentEditor) {
     documentStub.activeElement = commentEditor;
     const before = sentMessages.filter((m) => m.type === "GENERATE_REPLY").length;
@@ -1207,6 +1531,646 @@ async function main() {
     const after = sentMessages.filter((m) => m.type === "GENERATE_REPLY").length;
     check("Alt+Shift+G triggers generation", after > before);
   }
+
+  // ------------------------------------------------- Catch-up page flows ----
+  // Catch-up card + an opened message window with LinkedIn's prefilled wish.
+  const catchupWrap = documentStub.createElement("div");
+  catchupWrap.className = "catchup-wrap";
+  body.appendChild(catchupWrap);
+
+  const catchupCard = documentStub.createElement("div");
+  catchupCard.className = "catchup-card";
+  catchupWrap.appendChild(catchupCard);
+
+  const catchupProfile = documentStub.createElement("a");
+  catchupProfile.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/anand-dwivedi/"
+  );
+  catchupCard.appendChild(catchupProfile);
+
+  const catchupName = documentStub.createElement("span");
+  catchupName.textContent = "Anand Dwivedi ";
+  catchupProfile.appendChild(catchupName);
+
+  const catchupSummary = documentStub.createElement("div");
+  catchupSummary.textContent = " Completed 9 years at Amazon ";
+  catchupCard.appendChild(catchupSummary);
+
+  const catchupAction = documentStub.createElement("button");
+  catchupAction.textContent = "Say congrats";
+  catchupAction.setAttribute("aria-label", "Say congrats");
+  catchupCard.appendChild(catchupAction);
+
+  let catchupLiked = false;
+  const catchupLike = documentStub.createElement("button");
+  catchupLike.setAttribute("aria-label", "Like 21");
+  catchupLike.textContent = "Like 21";
+  catchupLike.addEventListener("click", () => {
+    catchupLiked = true;
+    catchupLike.setAttribute("aria-pressed", "true");
+  });
+  catchupCard.appendChild(catchupLike);
+
+  const catchupPostLink = documentStub.createElement("a");
+  catchupPostLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/feed/update/urn:li:activity:1234567890/"
+  );
+  catchupPostLink.textContent = "View post";
+  catchupCard.appendChild(catchupPostLink);
+
+  const catchupOverlay = documentStub.createElement("div");
+  catchupOverlay.className = "msg-overlay-conversation-bubble";
+  catchupWrap.appendChild(catchupOverlay);
+
+  const catchupOverlayHeader = documentStub.createElement("div");
+  catchupOverlayHeader.className = "msg-overlay-bubble-header";
+  catchupOverlay.appendChild(catchupOverlayHeader);
+
+  const catchupOverlayLink = documentStub.createElement("a");
+  catchupOverlayLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/anand-dwivedi/"
+  );
+  catchupOverlayHeader.appendChild(catchupOverlayLink);
+
+  const catchupOverlayName = documentStub.createElement("h2");
+  catchupOverlayName.className = "msg-overlay-bubble-header__title";
+  catchupOverlayName.textContent = "Anand Dwivedi";
+  catchupOverlayLink.appendChild(catchupOverlayName);
+
+  const catchupOldMessage = documentStub.createElement("div");
+  catchupOldMessage.className = "msg-s-event-listitem__body";
+  catchupOldMessage.textContent = "Looking forward to your note.";
+  catchupOverlay.appendChild(catchupOldMessage);
+
+  const catchupForm = documentStub.createElement("div");
+  catchupForm.className = "msg-form";
+  catchupOverlay.appendChild(catchupForm);
+
+  const catchupPrefilledEditor = documentStub.createElement("div");
+  catchupPrefilledEditor.className = "msg-form__contenteditable";
+  catchupPrefilledEditor.setAttribute("contenteditable", "true");
+  catchupPrefilledEditor.textContent =
+    "Congrats on starting your new role at TekTrois Inc!";
+  catchupForm.appendChild(catchupPrefilledEditor);
+
+  const catchupFooter = documentStub.createElement("div");
+  catchupFooter.className = "msg-form__footer";
+  catchupForm.appendChild(catchupFooter);
+
+  windowStub.location = {
+    href: "https://www.linkedin.com/mynetwork/catch-up/",
+    pathname: "/mynetwork/catch-up/",
+    origin: "https://www.linkedin.com",
+  };
+
+  // Clicking LinkedIn's own card action remembers the card for the opened
+  // prefilled message window and arms auto-like for after sending.
+  documentStub.dispatch("click", makeEvent("click", catchupAction));
+  triggerMutations();
+  await new Promise((resolve) => setTimeout(resolve, 450));
+
+  const catchupWishButton = await waitForValue(
+    () => catchupCard.querySelector(".ai-reply-catchup-btn"),
+    5000
+  );
+  const catchupCommentButton = await waitForValue(
+    () => catchupCard.querySelector(".ai-reply-catchup-comment-btn"),
+    5000
+  );
+  const catchupWindowButton = await waitForValue(
+    () => catchupOverlay.querySelector(".ai-reply-msg-window"),
+    5000
+  );
+
+  check("Catch-up card gets an AI Wish button", Boolean(catchupWishButton));
+  check("Catch-up card gets an AI Comment button", Boolean(catchupCommentButton));
+  check(
+    "Catch-up message window gets an AI button inside it",
+    Boolean(catchupWindowButton)
+  );
+
+  if (catchupWindowButton) {
+    catchupWindowButton.click();
+    const reframeSent = await waitFor(() =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "message" &&
+          message.payload?.mode === "reframe" &&
+          message.payload?.requireMention === true &&
+          /TekTrois/i.test(message.payload?.postText || "") &&
+          message.payload?.mention?.username === "anand-dwivedi" &&
+          message.payload?.mention?.name === "Anand Dwivedi"
+      )
+    );
+    check(
+      "Catch-up prefilled message is reframed with the recipient @username",
+      reframeSent
+    );
+
+    const reframeModals = body.querySelectorAll(".ai-reply-modal-container");
+    const reframeModal = reframeModals[reframeModals.length - 1];
+    if (reframeModal && reframeModal.shadowRoot) {
+      const insertButton = reframeModal.shadowRoot.querySelector(
+        '[data-action="insert"]'
+      );
+      insertButton.dispatch("click", makeEvent("click", insertButton));
+      const replaced = await waitFor(
+        () =>
+          normalize(catchupPrefilledEditor.textContent) === normalize(REPLY_TEXT),
+        5000
+      );
+      check(
+        "Insert replaces the prefilled Catch-up message in the open window",
+        replaced,
+        `(editor: "${catchupPrefilledEditor.textContent}")`
+      );
+    }
+  }
+
+  if (catchupCommentButton) {
+    catchupCommentButton.click();
+    const saved = await waitFor(
+      () =>
+        localStore.aiReplyPendingCatchupComment &&
+        localStore.aiReplyPendingCatchupComment.name === "Anand Dwivedi" &&
+        localStore.aiReplyPendingCatchupComment.username === "anand-dwivedi" &&
+        /1234567890/.test(localStore.aiReplyPendingCatchupComment.activityId || ""),
+      3000
+    );
+    check(
+      "AI Comment saves the post + @username hand-off",
+      saved,
+      `(pending: ${JSON.stringify(localStore.aiReplyPendingCatchupComment)})`
+    );
+  }
+
+  // Restore the Catch-up URL so the pending comment hand-off does not start on
+  // this synthetic page during the auto-like check.
+  windowStub.location.href = "https://www.linkedin.com/mynetwork/catch-up/";
+
+  // Sending the Catch-up message marks the card answered: the Wish button
+  // disappears and the post's Like control is clicked automatically.
+  catchupAction.textContent = "Message sent";
+  catchupAction.setAttribute("aria-label", "Message sent");
+  triggerMutations();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  triggerMutations();
+
+  const liked = await waitFor(() => catchupLiked === true, 6000);
+  check("Catch-up post is liked automatically after the message is sent", liked);
+  check(
+    "AI Wish button disappears after the message is sent",
+    catchupCard.querySelector(".ai-reply-catchup-btn") === null
+  );
+
+  // The saved hand-off now runs on the post page: it reads the post, generates
+  // a comment tagged with the card's @username and writes it into the box.
+  windowStub.location = {
+    href: "https://www.linkedin.com/feed/update/urn:li:activity:1234567890/",
+    pathname: "/feed/update/urn:li:activity:1234567890/",
+    origin: "https://www.linkedin.com",
+  };
+  triggerMutations();
+
+  const commentSent = await waitFor(
+    () =>
+      sentMessages.some(
+        (message) =>
+          message.type === "GENERATE_REPLY" &&
+          message.payload?.surface === "comment" &&
+          message.payload?.requireMention === true &&
+          message.payload?.mention?.username === "anand-dwivedi" &&
+          /hiring two backend engineers/i.test(message.payload?.postText || "")
+      ),
+    9000
+  );
+  check("AI Comment hand-off posts a tagged AI comment request on the post", commentSent);
+  check(
+    "AI Comment hand-off writes the comment into the post comment box",
+    await waitFor(
+      () =>
+        commentEditor &&
+        normalize(commentEditor.textContent) === normalize(REPLY_TEXT),
+      5000
+    )
+  );
+
+  windowStub.location = undefined;
+
+  // ------------------------------------- chat-window context freshness -------
+  windowStub.location = {
+    href: "https://www.linkedin.com/messaging/",
+    pathname: "/messaging/",
+    origin: "https://www.linkedin.com",
+  };
+
+  function buildClassicThread(
+    className,
+    recipientName,
+    profileSlug,
+    messages,
+    parent = body
+  ) {
+    const win = documentStub.createElement("div");
+    win.className = className;
+    parent.appendChild(win);
+
+    const header = documentStub.createElement("div");
+    header.className = "msg-overlay-bubble-header";
+    win.appendChild(header);
+
+    const link = documentStub.createElement("a");
+    link.setAttribute(
+      "href",
+      `https://www.linkedin.com/in/${profileSlug}/`
+    );
+    header.appendChild(link);
+
+    const title = documentStub.createElement("h2");
+    title.className = "msg-overlay-bubble-header__title";
+    title.textContent = recipientName;
+    link.appendChild(title);
+
+    const list = documentStub.createElement("ul");
+    list.className = "msg-s-message-list";
+    win.appendChild(list);
+
+    messages.forEach((message, index) => {
+      const item = documentStub.createElement("li");
+      item.className = "msg-s-message-list__event";
+      list.appendChild(item);
+
+      const row = documentStub.createElement("div");
+      row.className =
+        "msg-s-event-listitem " +
+        (message.outgoing
+          ? "msg-s-event-listitem--me"
+          : "msg-s-event-listitem--other");
+      row._rect = {
+        width: 300,
+        height: 30,
+        top: index * 40,
+        left: 0,
+        right: 300,
+        bottom: index * 40 + 30,
+      };
+      item.appendChild(row);
+
+      const text = documentStub.createElement("div");
+      text.className = "msg-s-event-listitem__body";
+      text.textContent = message.text;
+      row.appendChild(text);
+    });
+
+    const form = documentStub.createElement("div");
+    form.className = "msg-form";
+    win.appendChild(form);
+
+    const editor = documentStub.createElement("div");
+    editor.className = "msg-form__contenteditable";
+    editor.setAttribute("contenteditable", "true");
+    form.appendChild(editor);
+
+    const footer = documentStub.createElement("div");
+    footer.className = "msg-form__footer";
+    form.appendChild(footer);
+
+    return { win, editor, footer };
+  }
+
+  // A long conversation whose latest message is a simple "Thank you so much".
+  const recentHistory = [
+    {
+      text: "We worked together at Acme Corp on the billing platform.",
+      outgoing: false,
+    },
+  ];
+  for (let index = 1; index <= 9; index++) {
+    recentHistory.push({
+      text: `Earlier message number ${index} about the project.`,
+      outgoing: index % 2 === 0,
+    });
+  }
+  recentHistory.push({
+    text: "Thanks for the quick call earlier.",
+    outgoing: true,
+  });
+  recentHistory.push({ text: "Thank you so much", outgoing: false });
+
+  const recentThread = buildClassicThread(
+    "msg-thread recent-context-thread",
+    "Priya Sharma",
+    "priya-sharma",
+    recentHistory
+  );
+
+  // A restyled chat with hashed classes and only a very old unrelated message
+  // before the latest one. The fallback must keep the newest text, not the top.
+  const restyledThread = documentStub.createElement("div");
+  restyledThread.className = "conversation-shell restyled-thread";
+  body.appendChild(restyledThread);
+
+  const restyledHeader = documentStub.createElement("div");
+  restyledHeader.className = "conversation-header";
+  restyledThread.appendChild(restyledHeader);
+
+  const restyledProfile = documentStub.createElement("a");
+  restyledProfile.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/riya-kapoor/"
+  );
+  restyledProfile.textContent = "Riya Kapoor";
+  restyledHeader.appendChild(restyledProfile);
+
+  const restyledMessages = documentStub.createElement("div");
+  restyledMessages.className = "hashed-messages";
+  restyledThread.appendChild(restyledMessages);
+
+  const restyledOld = documentStub.createElement("div");
+  restyledOld.className = "x91ka2";
+  restyledOld.textContent =
+    "We worked together at Northwind on many projects. " +
+    "filler text ".repeat(250);
+  restyledMessages.appendChild(restyledOld);
+
+  const restyledLatest = documentStub.createElement("div");
+  restyledLatest.className = "x91ka3";
+  restyledLatest.textContent = "Thank you so much";
+  restyledMessages.appendChild(restyledLatest);
+
+  const restyledForm = documentStub.createElement("div");
+  restyledForm.className = "chat-form";
+  restyledThread.appendChild(restyledForm);
+
+  const restyledEditor = documentStub.createElement("div");
+  restyledEditor.className = "hashed-editor";
+  restyledEditor.setAttribute("contenteditable", "true");
+  restyledForm.appendChild(restyledEditor);
+
+  const restyledSend = documentStub.createElement("button");
+  restyledSend.setAttribute("aria-label", "Send");
+  restyledForm.appendChild(restyledSend);
+
+  // Two open chat bubbles plus a sidebar: clicking one bubble's button must
+  // read only that conversation's messages.
+  const bubbleShell = documentStub.createElement("div");
+  bubbleShell.className = "messaging-page-shell";
+  body.appendChild(bubbleShell);
+
+  const sidebar = documentStub.createElement("div");
+  sidebar.className = "msg-conversations-container";
+  sidebar.textContent =
+    "We worked together at Secret Corp on confidential things.";
+  bubbleShell.appendChild(sidebar);
+
+  const bubbleA = buildClassicThread(
+    "msg-overlay-conversation-bubble",
+    "Mia Chen",
+    "mia-chen",
+    [{ text: "Thanks, talk soon", outgoing: false }],
+    bubbleShell
+  );
+  const bubbleB = buildClassicThread(
+    "msg-overlay-conversation-bubble",
+    "Noah Williams",
+    "noah-williams",
+    [{ text: "Thank you so much", outgoing: false }],
+    bubbleShell
+  );
+
+  triggerMutations();
+  const recentButton = await waitForValue(
+    () => recentThread.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const restyledButton = await waitForValue(
+    () => restyledThread.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const bubbleAButton = await waitForValue(
+    () => bubbleA.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const bubbleBButton = await waitForValue(
+    () => bubbleB.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+
+  check(
+    "long chat windows get their own AI Reply button",
+    Boolean(recentButton) && Boolean(bubbleAButton) && Boolean(bubbleBButton)
+  );
+  check(
+    "restyled chat window gets its own AI Reply button",
+    Boolean(restyledButton)
+  );
+
+  if (recentButton) {
+    const before = sentMessages.length;
+    recentButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+    const lines = context.split("\n");
+
+    check("long chat window requested a reply", sent);
+    check(
+      "chat context ends with the actual latest message",
+      lines[lines.length - 1] === "Priya Sharma: Thank you so much",
+      `(last line: "${lines[lines.length - 1]}")`
+    );
+    check(
+      "chat context keeps the recent messages before it",
+      context.includes("Thanks for the quick call earlier.") &&
+        context.includes("You: Thanks for the quick call earlier."),
+      `(context: ${context})`
+    );
+    check(
+      "chat context drops older unrelated history",
+      !context.includes("worked together") &&
+        !context.includes("Earlier message number 1 "),
+      `(context: ${context})`
+    );
+  }
+
+  if (restyledButton) {
+    const before = sentMessages.length;
+    restyledButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+
+    check("restyled chat window requested a reply", sent);
+    check(
+      "restyled chat fallback keeps the latest message",
+      context.includes("Thank you so much"),
+      `(context: ${context})`
+    );
+    check(
+      "restyled chat fallback drops old unrelated history",
+      !context.includes("worked together"),
+      `(context: ${context.slice(0, 120)})`
+    );
+    check(
+      "restyled chat resolves its recipient for @tagging",
+      request?.payload?.mention?.username === "riya-kapoor" &&
+        request?.payload?.mention?.name === "Riya Kapoor",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
+
+  if (bubbleBButton) {
+    const before = sentMessages.length;
+    bubbleBButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+
+    check("chat bubble requested a reply", sent);
+    check(
+      "chat bubble reads only its own conversation",
+      context.includes("Noah Williams: Thank you so much") &&
+        !context.includes("talk soon") &&
+        !context.includes("Secret Corp"),
+      `(context: ${context})`
+    );
+    check(
+      "chat bubble resolves the right recipient",
+      request?.payload?.mention?.username === "noah-williams",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
+
+  windowStub.location = undefined;
+
+  // ------------------------------- open shadow DOM messaging overlay --------
+  // LinkedIn's newer compose overlay renders inside an open shadow root
+  // (#interop-outlet). Normally document.querySelectorAll cannot see it; the
+  // shadow-piercing scanner must still find the window and inject AI Reply.
+  const shadowHost = documentStub.createElement("div");
+  shadowHost.setAttribute("id", "interop-outlet");
+  const shadowApp = documentStub.createElement("div");
+  shadowApp.className = "interop-shadow-app";
+
+  const shadowBubble = documentStub.createElement("div");
+  shadowBubble.className = "msg-overlay-conversation-bubble";
+  shadowBubble.setAttribute("role", "dialog");
+  shadowBubble.setAttribute("aria-label", "Messaging");
+  shadowBubble.setAttribute(
+    "data-view-name",
+    "message-overlay-conversation-bubble-item"
+  );
+  shadowBubble.setAttribute(
+    "data-msg-overlay-conversation-bubble-is-minimized",
+    "false"
+  );
+  shadowApp.appendChild(shadowBubble);
+
+  const shadowHeader = documentStub.createElement("div");
+  shadowHeader.className = "msg-overlay-bubble-header";
+  shadowBubble.appendChild(shadowHeader);
+
+  const shadowProfileLink = documentStub.createElement("a");
+  shadowProfileLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/nisha-verma/"
+  );
+  shadowHeader.appendChild(shadowProfileLink);
+
+  const shadowTitle = documentStub.createElement("h2");
+  shadowTitle.className = "msg-overlay-bubble-header__title";
+  shadowTitle.textContent = "Nisha Verma";
+  shadowProfileLink.appendChild(shadowTitle);
+
+  const shadowIncoming = documentStub.createElement("div");
+  shadowIncoming.className = "msg-s-event-listitem__body";
+  shadowIncoming.textContent = "Could you send over the revised launch timeline?";
+  shadowBubble.appendChild(shadowIncoming);
+
+  const shadowForm = documentStub.createElement("div");
+  shadowForm.className = "msg-form";
+  shadowBubble.appendChild(shadowForm);
+
+  const shadowEditor = documentStub.createElement("div");
+  shadowEditor.setAttribute("contenteditable", "true");
+  shadowEditor.setAttribute(
+    "aria-label",
+    "Write a message\u2026"
+  );
+  shadowForm.appendChild(shadowEditor);
+
+  const shadowFooter = documentStub.createElement("div");
+  shadowFooter.className = "msg-form__footer";
+  shadowForm.appendChild(shadowFooter);
+
+  const shadowRootFixture = {
+    host: shadowHost,
+    querySelectorAll(selector) {
+      return shadowApp.querySelectorAll(selector);
+    },
+    querySelector(selector) {
+      return shadowApp.querySelector(selector);
+    },
+  };
+  shadowHost.shadowRoot = shadowRootFixture;
+
+  // Simulate LinkedIn mounting the shadow host and its shadow tree.
+  body.appendChild(shadowHost);
+  observers.forEach((observer) => {
+    observer.callback([{ addedNodes: [shadowHost] }]);
+  });
+
+  const shadowButton = await waitForValue(
+    () => shadowBubble.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  check(
+    "chat window inside an open shadow root gets an AI Reply button",
+    Boolean(shadowButton)
+  );
+  check(
+    "only one inline button is added inside the shadow messaging composer",
+    shadowBubble.querySelectorAll(".ai-reply-msg-window").length === 1,
+    `(found ${shadowBubble.querySelectorAll(".ai-reply-msg-window").length})`
+  );
+
+  if (shadowButton) {
+    const before = sentMessages.length;
+    shadowButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+
+    check("shadow-root chat button requests a reply", sent);
+    check(
+      "shadow-root chat button reads the conversation in its shadow tree",
+      /revised launch timeline/i.test(request?.payload?.postText || ""),
+      `(context: ${request?.payload?.postText || ""})`
+    );
+    check(
+      "shadow-root chat button resolves the recipient @mention",
+      request?.payload?.mention?.username === "nisha-verma" &&
+        request?.payload?.mention?.name === "Nisha Verma",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
+
+  windowStub.location = undefined;
 
   console.log("\n--- content script console output ---");
   logs.forEach(([level, message]) => console.log(`  [${level}] ${message}`));

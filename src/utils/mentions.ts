@@ -15,15 +15,15 @@ import { ComposerSurface, MentionStyle, MentionTarget } from "../types/index.js"
 
 /**
  * Surfaces where a leading @mention is useful. Post drafts are excluded: they
- * are not addressed to one person. Every other composer gets a mention whenever
- * the page names the person (see findMentionTarget in composers.ts).
+ * are not addressed to one person. Greetings are excluded too: a birthday or
+ * anniversary message is written *to* the person, so their name belongs in the
+ * sentence ("Priya, happy birthday!") rather than in a public @tag.
  */
 const MENTION_SURFACES: ComposerSurface[] = [
   "comment",
   "message",
   "generic",
   "invite",
-  "greeting",
 ];
 
 export function surfaceSupportsMention(surface: ComposerSurface): boolean {
@@ -204,6 +204,37 @@ function stripLeadingMention(text: string, mention: string): string {
 }
 
 /**
+ * Removes a bare leading name the model wrote before the body, e.g.
+ * "Priya, thanks for the update" -> "thanks for the update". This is only done
+ * at the very start of the answer and only when the next character is a
+ * separator, so a sentence that happens to start with the person's name as a
+ * subject is left alone.
+ */
+function stripLeadingBareName(text: string, mention: string): string {
+  const tokens = mention
+    .replace(/^@/, "")
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return text;
+
+  const fullName = tokens.join(" ");
+  const firstName = tokens[0];
+  const lower = text.toLowerCase();
+
+  for (const candidate of [fullName, firstName]) {
+    if (!candidate || !lower.startsWith(candidate.toLowerCase())) continue;
+
+    const next = text.charAt(candidate.length);
+    if (next !== "" && !SEPARATOR.test(next)) continue;
+
+    const rest = text.slice(candidate.length).replace(/^[\s,.:;–—-]+/, "");
+    if (rest) return rest;
+  }
+
+  return text;
+}
+
+/**
  * Puts the mention at the start of the generated text exactly once.
  * Safe to call repeatedly: a text that already opens with the mention keeps its
  * single copy.
@@ -212,8 +243,72 @@ export function applyMention(text: string, mention: string | undefined): string 
   const body = (text || "").trim();
   if (!mention) return body;
 
-  const rest = stripLeadingMention(body, mention);
+  let rest = stripLeadingMention(body, mention);
+  rest = stripLeadingBareName(rest, mention);
 
   if (!rest) return mention;
   return `${mention} ${rest}`;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** "OM" -> "Om", "MARY-JANE" -> "Mary-Jane"; mixed case is left alone. */
+function normalizeFirstName(name: string): string {
+  if (name.length < 2 || name !== name.toUpperCase()) return name;
+
+  return name
+    .toLowerCase()
+    .replace(
+      /(^|[-'’])(\p{L})/gu,
+      (_match, prefix: string, letter: string) =>
+        prefix + letter.toUpperCase()
+    );
+}
+
+/** The first token of a display name, used to address someone personally. */
+export function firstNameOf(name: string | undefined): string | undefined {
+  const cleaned = cleanMentionName(name);
+  if (!cleaned) return undefined;
+  const first = cleaned.split(/\s+/).filter(Boolean)[0];
+  return first ? normalizeFirstName(first) : undefined;
+}
+
+/**
+ * Makes sure a greeting actually addresses the recipient by name.
+ *
+ * The prompt asks the model to start with "Priya, ...", but models still
+ * occasionally return "Happy birthday!" on their own. Since the user
+ * explicitly wants the person's name in every wish, the missing prefix is added
+ * here rather than trusted to chance. A body that already contains the first
+ * name (anywhere) is left untouched.
+ */
+export function ensureRecipientName(
+  text: string,
+  recipientName: string | undefined
+): string {
+  const first = firstNameOf(recipientName);
+  const body = (text || "").trim();
+
+  if (!first) return body;
+  if (!body) return `${first}, congratulations!`;
+
+  const namePattern = new RegExp(`\\b${escapeRegExp(first)}\\b`, "iu");
+  if (namePattern.test(body)) return body;
+
+  // Replace a generic salutation rather than stacking the name in front of it:
+  // "Hi there, ..." -> "Hi Rajat, ...". If the model wrote "Hi Rajat, ...", the
+  // name check above already returned.
+  const salutation = /^(hi|hey|hello)\b[^,]*,\s*/i.exec(body);
+  if (salutation) {
+    return `Hi ${first}, ${body.slice(salutation[0].length)}`;
+  }
+
+  if (/^dear\b/i.test(body)) {
+    const withoutSalutation = body.replace(/^dear\b[^,]*,\s*/i, "");
+    return `${first}, ${withoutSalutation}`;
+  }
+
+  return `${first}, ${body}`;
 }

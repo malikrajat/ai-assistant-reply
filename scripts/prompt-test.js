@@ -207,6 +207,46 @@ check(
   /anniversary/i.test(greetingPrompt) && /1-2 warm/i.test(greetingPrompt)
 );
 
+const namedGreetingPrompt = api.buildPrompt(
+  "Priya Sharma - Completed 3 years at Northwind Labs (work anniversary)",
+  settings,
+  {
+    surface: "greeting",
+    mode: "compose",
+    charLimit: 500,
+    recipientName: "Priya Sharma",
+  }
+);
+
+check(
+  "greeting prompt asks for the recipient's first name",
+  /Begin the message with the recipient's first name, "Priya"/i.test(
+    namedGreetingPrompt
+  ),
+  "(prompt did not name Priya)"
+);
+check(
+  "greeting prompt forbids an @mention",
+  /Do not use an @mention/i.test(namedGreetingPrompt)
+);
+
+const capsGreetingPrompt = api.buildPrompt(
+  "OM PRAKASH NISHAD - Completed 4 years at Wipro (work anniversary)",
+  settings,
+  {
+    surface: "greeting",
+    mode: "compose",
+    charLimit: 500,
+    recipientName: "OM PRAKASH NISHAD",
+  }
+);
+
+check(
+  "greeting prompt softens an all-caps name",
+  /"Om"/.test(capsGreetingPrompt),
+  "(prompt did not use Om)"
+);
+
 // ------------------------------------------------- recipient @mentions ------
 
 check(
@@ -268,6 +308,12 @@ check(
   mentions.applyMention(`@Priya ${body}`, nameMention) === `@Priya Sharma ${body}`
 );
 check(
+  "a bare leading name is replaced, not doubled",
+  mentions.applyMention("Priya, thanks for the update.", nameMention) ===
+    "@Priya Sharma thanks for the update.",
+  `(${mentions.applyMention("Priya, thanks for the update.", nameMention)})`
+);
+check(
   "a text that merely starts with @ is not truncated",
   mentions.applyMention("@channel please review this.", nameMention) ===
     "@Priya Sharma @channel please review this.",
@@ -275,9 +321,52 @@ check(
 );
 check(
   "every composer with a recipient can be tagged",
-  ["comment", "message", "generic", "invite", "greeting"].every((surface) =>
+  ["comment", "message", "generic", "invite"].every((surface) =>
     mentions.surfaceSupportsMention(surface)
   ) && !mentions.surfaceSupportsMention("post")
+);
+check(
+  "greetings are addressed by name instead of @mentioned",
+  !mentions.surfaceSupportsMention("greeting")
+);
+check(
+  "a greeting that lacks the name gets it prepended",
+  mentions.ensureRecipientName(
+    "Wishing you a very happy birthday!",
+    "Rajat Kumar"
+  ) === "Rajat, Wishing you a very happy birthday!",
+  `(${mentions.ensureRecipientName(
+    "Wishing you a very happy birthday!",
+    "Rajat Kumar"
+  )})`
+);
+check(
+  "a greeting that already names the recipient is untouched",
+  mentions.ensureRecipientName(
+    "Rajat, wishing you a very happy birthday!",
+    "Rajat Kumar"
+  ) === "Rajat, wishing you a very happy birthday!"
+);
+check(
+  "a generic salutation is replaced with the recipient's name",
+  mentions.ensureRecipientName("Hi there, happy birthday!", "Rajat Kumar") ===
+    "Hi Rajat, happy birthday!",
+  `(${mentions.ensureRecipientName(
+    "Hi there, happy birthday!",
+    "Rajat Kumar"
+  )})`
+);
+check(
+  "all-caps first names are softened for a greeting",
+  mentions.firstNameOf("OM PRAKASH NISHAD") === "Om" &&
+    mentions.ensureRecipientName(
+      "congratulations on 4 years at Wipro!",
+      "OM PRAKASH NISHAD"
+    ) === "Om, congratulations on 4 years at Wipro!",
+  `(${mentions.ensureRecipientName(
+    "congratulations on 4 years at Wipro!",
+    "OM PRAKASH NISHAD"
+  )})`
 );
 check(
   "degree badges are stripped from scraped names",
@@ -315,6 +404,96 @@ check(
   "prompt tells the model the mention is added automatically",
   /mention of the recipient/i.test(mentionPrompt) &&
     /Do not\s+write an @mention/i.test(mentionPrompt)
+);
+
+const reframePrompt = api.buildPrompt(
+  "Congrats on starting your new role at TekTrois Inc!",
+  settings,
+  {
+    surface: "message",
+    mode: "reframe",
+    charLimit: 300,
+    recipientName: "Nirav Chauhan",
+    mentionText: "@nirav-chauhan",
+  }
+);
+
+check(
+  "reframe prompt rewrites the prefilled message instead of writing from scratch",
+  /Rewrite and reframe/i.test(reframePrompt) &&
+    /prefilled LinkedIn message/i.test(reframePrompt) &&
+    reframePrompt.includes("TekTrois Inc")
+);
+check(
+  "reframe prompt keeps the mention automatic and out of the model text",
+  /mention of the recipient/i.test(reframePrompt) &&
+    /Do not\s+write an @mention/i.test(reframePrompt)
+);
+
+// ------------------------------------------------- messaging transcripts -----
+
+const transcript = [
+  "You: It was great catching up about the role.",
+  "Priya Sharma: Thank you so much",
+].join("\n");
+
+const messagePrompt = api.buildPrompt(transcript, settings, {
+  surface: "message",
+  mode: "reply",
+  charLimit: 300,
+  recipientName: "Priya Sharma",
+  mentionText: "@Priya Sharma",
+});
+
+check(
+  "message prompt tells the model the last line is the newest message",
+  /LAST line/i.test(messagePrompt) && /newest message/i.test(messagePrompt)
+);
+check(
+  "message prompt asks for a reply to the last message only",
+  /Reply directly to what the LAST line says/i.test(messagePrompt) &&
+    /do not reply to an earlier message/i.test(messagePrompt)
+);
+check(
+  "message prompt allows a short natural reply to a simple thank-you",
+  /simple\s+"thank you"|simple\s+thank-you/i.test(messagePrompt) &&
+    /briefly/i.test(messagePrompt)
+);
+check(
+  "message prompt forbids inventing shared history or projects",
+  /Never invent shared projects/i.test(messagePrompt) &&
+    /past working relationship/i.test(messagePrompt)
+);
+check(
+  "message prompt does not force a concrete detail from the context",
+  !/must reference something concrete/i.test(messagePrompt)
+);
+check(
+  "message prompt includes every transcript line in order",
+  messagePrompt.includes(
+    "You: It was great catching up about the role.\nPriya Sharma: Thank you so much"
+  )
+);
+
+const cleanedTranscript = api.sanitizeConversationText(transcript);
+check(
+  "conversation transcripts keep their line breaks",
+  cleanedTranscript === transcript,
+  `(got "${cleanedTranscript}")`
+);
+
+const longTranscript =
+  Array.from(
+    { length: 120 },
+    (_, index) => `Message ${index} ${"x".repeat(24)}`
+  ).join("\n") + "\nPriya Sharma: Thank you so much";
+const tailTranscript = api.sanitizeConversationText(longTranscript, 320);
+
+check(
+  "long transcript truncation keeps the newest message",
+  tailTranscript.includes("Thank you so much") &&
+    !tailTranscript.includes("Message 0 "),
+  `(got "${tailTranscript.slice(0, 80)}...")`
 );
 
 // ---------------------------------------------------------- provider wiring --

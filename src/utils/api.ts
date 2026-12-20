@@ -6,7 +6,12 @@ import {
   GenerationMode,
   ProviderSettings,
 } from "../types/index.js";
-import { cleanupText, looksLikeNews, truncate } from "./text.js";
+import {
+  cleanupMultilineText,
+  cleanupText,
+  looksLikeNews,
+  truncate,
+} from "./text.js";
 import { getProvider, joinUrl } from "./providers.js";
 
 /**
@@ -35,6 +40,20 @@ export interface ResolvedProviderConfig {
   baseUrl: string;
 }
 
+/** "OM" -> "Om"; matches the service worker's greeting naming. */
+function greetingFirstName(name: string): string {
+  const raw = name.trim().split(/\s+/)[0] || "";
+  if (raw.length < 2 || raw !== raw.toUpperCase()) return raw;
+
+  return raw
+    .toLowerCase()
+    .replace(
+      /(^|[-'’])(\p{L})/gu,
+      (_match, prefix: string, letter: string) =>
+        prefix + letter.toUpperCase()
+    );
+}
+
 /**
  * Surface-specific instructions. Each composer needs a different shape of
  * answer: a comment is public and short, a DM is conversational, an
@@ -46,6 +65,14 @@ function buildSurfaceInstruction(
   charLimit: number,
   contextText: string
 ): string {
+  if (mode === "reframe") {
+    return `Rewrite and reframe the prefilled LinkedIn message in CONTEXT so it reads fresh, warm and personal.
+Keep the same occasion and concrete facts from the prefilled message (role, company, milestone, years).
+Do not invent names, companies, dates or numbers that are not in the prefilled message.
+1-3 natural sentences, no hashtags, no links, no signature, no generic filler.
+Keep it under ${charLimit} characters.`;
+  }
+
   switch (surface) {
     case "invite":
       return `Write a LinkedIn connection request note from the user to the person described below.
@@ -54,13 +81,25 @@ Rules: warm and human, mention something specific from the description, no sales
 no links, no placeholders such as [Name], no greeting line unless it is very short.`;
 
     case "message":
-      return mode === "compose"
-        ? `Write the next LinkedIn message the user will send in this conversation.
-Keep it under ${charLimit} characters, conversational and direct, like a real chat message.
-No subject line, no "Dear", no signature.`
-        : `Write the user's next LinkedIn message in this conversation.
-Sound like a real person texting a professional contact: natural, warm, no corporate filler.
-Keep it under ${charLimit} characters. No greeting unless the thread needs one, no signature.`;
+      return `Write the user's next LinkedIn message in this conversation.
+
+CONTEXT is a transcript of the most recent messages in this chat, oldest first.
+Each line is one message. A line may start with "You:" (the user's own earlier
+message) or a name (the other person's message). The LAST line is the newest
+message and the one you are replying to.
+
+Rules:
+- Reply directly to what the LAST line says, not to an earlier message.
+- If the LAST line starts with "You:", write a short natural follow-up instead
+  of answering the user's own message.
+- Sound like a real person texting a professional contact: natural, warm, no corporate filler.
+- Match the last message's tone and length. If the last message is a simple
+  "thank you", "thanks", greeting or acknowledgement, reply briefly and
+  naturally without adding a new topic or padding it out.
+- Use only facts present in CONTEXT. Never invent shared projects, employers,
+  job titles, meetings, calls, or a past working relationship.
+- No subject line, no "Dear", no signature, no greeting unless the thread needs one.
+Keep it under ${charLimit} characters.`;
 
     case "greeting":
       return `Write a short LinkedIn congratulations message the user will send from the "Catch up" card.
@@ -69,6 +108,8 @@ Rules: 1-2 warm, specific sentences, mention the occasion naturally, no hashtags
 no generic filler like "Wishing you all the best in your future endeavours", and never use
 customer-service wording such as "we have received", "we will let you know" or
 "thank you for reaching out" - this is a personal congratulations note.
+Open with the person's first name followed by a comma, for example "Amarinder, wishing you a
+very happy birthday!" when that name is available. Never use an @mention.
 Keep it under ${charLimit} characters.`;
 
     case "post":
@@ -153,11 +194,28 @@ with the body of the text, and use the whole character budget for that body.`
     );
   }
 
+  if (surface === "greeting" && meta.recipientName) {
+    const firstName = greetingFirstName(meta.recipientName);
+    sections.push(
+      `Begin the message with the recipient's first name, "${firstName}", followed by a comma.
+Use the name once at the start; do not repeat it. Do not use an @mention.
+For example: "${firstName}, wishing you a very happy birthday!"`
+    );
+  }
+
   if (meta.authorName) {
-    sections.push(`Written by / addressed to: ${meta.authorName}`);
+    sections.push(
+      surface === "message"
+        ? `This reply is written by the user (the account owner), addressed to: ${meta.authorName}`
+        : `Written by / addressed to: ${meta.authorName}`
+    );
   }
   if (meta.recipientName) {
-    sections.push(`Recipient: ${meta.recipientName}`);
+    sections.push(
+      surface === "message"
+        ? `Conversation partner (the other person in the transcript): ${meta.recipientName}`
+        : `Recipient: ${meta.recipientName}`
+    );
   }
 
   // The delimited block is what keeps the model grounded: it is told exactly
@@ -172,9 +230,18 @@ with the body of the text, and use the whole character budget for that body.`
     );
   }
 
-  sections.push(
-    "Your reply must reference something concrete from CONTEXT (a role, company, project, number or idea). Never answer with a generic acknowledgement."
-  );
+  if (surface === "message") {
+    sections.push(
+      `The LAST line of CONTEXT is the newest message. Reply directly to that last
+message. If it is a simple thank-you, greeting or acknowledgement, respond
+naturally and briefly - do not invent shared history, projects, companies or
+facts, and do not reply to an earlier message instead.`
+    );
+  } else {
+    sections.push(
+      "Your reply must reference something concrete from CONTEXT (a role, company, project, number or idea). Never answer with a generic acknowledgement."
+    );
+  }
   sections.push("Your text:");
 
   return sections.join("\n\n");
@@ -680,4 +747,18 @@ export function sanitizePostText(text: string, maxLength = 5000): string {
   // Strips markdown mention syntax, zero-width characters, "see more" tails and
   // scraped LinkedIn UI strings before the text reaches the model.
   return truncate(text, maxLength);
+}
+
+/**
+ * Sanitizes a conversation transcript without collapsing its message lines.
+ * Keeping the lines matters: the model needs to see which message is the latest
+ * one. When a long history is truncated, the newest messages are kept.
+ */
+export function sanitizeConversationText(text: string, maxLength = 5000): string {
+  const cleaned = cleanupMultilineText(text);
+  if (cleaned.length <= maxLength) return cleaned;
+
+  const tail = cleaned.slice(-maxLength);
+  const firstLineBreak = tail.indexOf("\n");
+  return (firstLineBreak >= 0 ? tail.slice(firstLineBreak + 1) : tail).trim();
 }

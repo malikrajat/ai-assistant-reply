@@ -4,9 +4,20 @@ import {
   MessageToBackground,
 } from "./types/index.js";
 import { getSettings } from "./utils/storage.js";
-import { callLLM, resolveProviderConfig, sanitizePostText } from "./utils/api.js";
+import {
+  callLLM,
+  resolveProviderConfig,
+  sanitizeConversationText,
+  sanitizePostText,
+} from "./utils/api.js";
 import { getSurfaceLimit } from "./utils/composers.js";
-import { applyMention, formatMention, surfaceSupportsMention } from "./utils/mentions.js";
+import {
+  applyMention,
+  ensureRecipientName,
+  firstNameOf,
+  formatMention,
+  surfaceSupportsMention,
+} from "./utils/mentions.js";
 import { trackUsage } from "./utils/rateLimit.js";
 import { validatePostText } from "./utils/validation.js";
 
@@ -99,14 +110,19 @@ async function handleGenerateReply(
       mode = "reply",
       recipientName,
       mention,
+      requireMention,
       draft,
     } = request.payload;
 
     // Validate post text
     validatePostText(postText);
 
-    // Sanitize post text
-    const sanitizedText = sanitizePostText(postText);
+    // Sanitize post text. Conversation transcripts keep their line breaks so the
+    // model can tell the latest message from the earlier ones.
+    const sanitizedText =
+      surface === "message"
+        ? sanitizeConversationText(postText)
+        : sanitizePostText(postText);
     console.log(
       `[Service Worker] Post text sanitized (${sanitizedText.length} chars)`
     );
@@ -146,8 +162,16 @@ async function handleGenerateReply(
     // appear exactly once, and the model is told to leave it out. The surface
     // check keeps notes, greetings and post drafts untagged even when a target
     // is supplied for them.
+    const greetingName =
+      surface === "greeting" ? firstNameOf(recipientName) : undefined;
+
+    // Replies in a conversation always tag the recipient, and callers can ask
+    // for a mandatory mention explicitly (e.g. the Catch-up comment hand-off).
+    const mentionMandatory =
+      requireMention === true || surface === "message";
+
     const mentionText =
-      settings.mentionRecipient !== false &&
+      (mentionMandatory || settings.mentionRecipient !== false) &&
       surfaceSupportsMention(surface) &&
       mention
         ? formatMention(mention, settings.mentionStyle)
@@ -155,15 +179,21 @@ async function handleGenerateReply(
 
     // Call the selected provider
     const charLimit = getSurfaceLimit(surface, settings.maxLength);
-    // The mention is part of the posted text, so it comes out of the budget.
-    const bodyLimit = mentionText
-      ? Math.max(80, charLimit - mentionText.length - 1)
+    // The mention (for comments/messages) or the greeting's name prefix is part
+    // of the posted text, so it comes out of the budget before generation.
+    const reservedPrefix = mentionText
+      ? mentionText.length + 1
+      : greetingName
+      ? greetingName.length + 2
+      : 0;
+    const bodyLimit = reservedPrefix
+      ? Math.max(80, charLimit - reservedPrefix)
       : charLimit;
 
     console.log(
       `[Service Worker] Calling ${provider.label}... (model=${config.model}, surface=${surface}, mode=${mode}, limit=${charLimit}${
         mentionText ? `, mention=${mentionText}` : ""
-      })`
+      }${greetingName ? `, greetingName=${greetingName}` : ""})`
     );
     const body = await callLLM(sanitizedText, settings, {
       surface,
@@ -175,7 +205,13 @@ async function handleGenerateReply(
       charLimit: bodyLimit,
     });
 
-    const reply = applyMention(body, mentionText);
+    // A greeting has to name the person. The prompt asks for it; this makes
+    // sure a model that ignored the instruction cannot produce "Happy
+    // birthday!" with no addressee.
+    const namedBody = greetingName
+      ? ensureRecipientName(body, recipientName)
+      : body;
+    const reply = applyMention(namedBody, mentionText);
 
     const duration = Date.now() - startTime;
     console.log(

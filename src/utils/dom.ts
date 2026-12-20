@@ -400,3 +400,189 @@ export function findClosestCommentBox(
 ): HTMLElement | null {
   return element.closest<HTMLElement>(SELECTORS.commentBox);
 }
+
+/**
+ * Open shadow roots currently known to the extension.
+ *
+ * LinkedIn's newer messaging UI renders the compose overlay inside an open
+ * shadow root (for example `#interop-outlet`). Normal `document.querySelector`
+ * cannot see inside a shadow tree, so DOM scans search these roots as well.
+ */
+const openShadowRoots = new Set<ShadowRoot>();
+const shadowRootListeners = new Set<(root: ShadowRoot) => void>();
+let lastShadowDiscoveryAt = 0;
+const SHADOW_DISCOVERY_INTERVAL = 1000;
+
+const OWN_UI_SHADOW_HOST_SELECTOR = [
+  ".ai-reply-modal-container",
+  ".ai-reply-btn",
+  ".ai-reply-float-btn",
+  ".ai-reply-msg-fixed",
+  ".ai-reply-catchup-btn",
+  ".ai-reply-catchup-comment-btn",
+  ".ai-reply-catchup-link",
+  ".ai-reply-error-toast",
+  ".ai-reply-success-toast",
+].join(", ");
+
+function isOwnUiShadowHost(element: Element): boolean {
+  try {
+    return (
+      element.matches?.(OWN_UI_SHADOW_HOST_SELECTOR) === true ||
+      element.closest?.(OWN_UI_SHADOW_HOST_SELECTOR) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+function notifyShadowRootDiscovered(root: ShadowRoot): void {
+  for (const listener of Array.from(shadowRootListeners)) {
+    try {
+      listener(root);
+    } catch {
+      // A listener failure must never stop scanning.
+    }
+  }
+}
+
+/**
+ * Registers every open shadow root under `node`, including nested ones.
+ * Safe to call with freshly added DOM nodes from the mutation observer.
+ */
+export function registerShadowRootsIn(
+  node: Node | ParentNode | null | undefined
+): void {
+  if (!node) return;
+
+  const candidates: Element[] = [];
+  const maybeElement = node as unknown as Element;
+  try {
+    if (typeof maybeElement.matches === "function") candidates.push(maybeElement);
+    const queryable = node as unknown as ParentNode;
+    if (typeof queryable.querySelectorAll === "function") {
+      candidates.push(
+        ...Array.from(queryable.querySelectorAll<Element>("*"))
+      );
+    }
+  } catch {
+    return;
+  }
+
+  for (const candidate of candidates) {
+    if (isOwnUiShadowHost(candidate)) continue;
+    const shadow = (candidate as HTMLElement).shadowRoot;
+    if (!shadow || openShadowRoots.has(shadow)) continue;
+
+    openShadowRoots.add(shadow);
+    notifyShadowRootDiscovered(shadow);
+    registerShadowRootsIn(shadow as unknown as Node);
+  }
+}
+
+/**
+ * Returns the discovered open shadow roots. Rescans at most once per second so
+ * a late-mounted shadow host is picked up without doing a full DOM walk on
+ * every query. Pass `force` from a periodic scan for immediate discovery.
+ */
+export function getOpenShadowRoots(force = false): ShadowRoot[] {
+  const now = Date.now();
+  if (!force && now - lastShadowDiscoveryAt < SHADOW_DISCOVERY_INTERVAL) {
+    return Array.from(openShadowRoots);
+  }
+
+  lastShadowDiscoveryAt = now;
+  registerShadowRootsIn(document as unknown as Node);
+  for (const root of Array.from(openShadowRoots)) {
+    registerShadowRootsIn(root as unknown as Node);
+  }
+  return Array.from(openShadowRoots);
+}
+
+/**
+ * Subscribes to newly discovered open shadow roots so the mutation observer
+ * can watch content changes inside them too.
+ */
+export function onOpenShadowRootDiscovered(
+  listener: (root: ShadowRoot) => void
+): () => void {
+  shadowRootListeners.add(listener);
+  for (const root of Array.from(openShadowRoots)) {
+    try {
+      listener(root);
+    } catch {
+      // Ignore listener failures.
+    }
+  }
+  return () => {
+    shadowRootListeners.delete(listener);
+  };
+}
+
+function composedParent(node: unknown): unknown {
+  if (!node || typeof node !== "object") return null;
+  const candidate = node as {
+    parentNode?: unknown;
+    parentElement?: unknown;
+    host?: unknown;
+  };
+  return candidate.parentNode || candidate.parentElement || candidate.host || null;
+}
+
+function nodeWithinQueryRoot(node: unknown, root: ParentNode): boolean {
+  if (root === document || root === document.documentElement) return true;
+
+  let current = node;
+  for (let depth = 0; depth < 80 && current; depth++) {
+    if (current === root) return true;
+    current = composedParent(current);
+  }
+  return false;
+}
+
+/**
+ * `querySelectorAll` that also searches open shadow roots, so a composer or
+ * chat window rendered inside a shadow tree is visible to the extension.
+ */
+export function queryDeepAll<T extends Element = HTMLElement>(
+  root: ParentNode,
+  selector: string
+): T[] {
+  const results: T[] = [];
+  const seen = new Set<Element>();
+
+  const addMatches = (scope: ParentNode): void => {
+    try {
+      for (const match of Array.from(
+        scope.querySelectorAll<Element>(selector)
+      )) {
+        if (seen.has(match)) continue;
+        seen.add(match);
+        results.push(match as unknown as T);
+      }
+    } catch {
+      // Ignore invalid or unsupported selectors in embedded contexts.
+    }
+  };
+
+  addMatches(root);
+
+  for (const shadow of getOpenShadowRoots()) {
+    if (
+      nodeWithinQueryRoot(shadow, root) ||
+      nodeWithinQueryRoot((shadow as unknown as { host?: Node }).host, root)
+    ) {
+      addMatches(shadow);
+    }
+  }
+
+  return results;
+}
+
+/** First match of `queryDeepAll`, or null. */
+export function queryDeep<T extends Element = HTMLElement>(
+  root: ParentNode,
+  selector: string
+): T | null {
+  return queryDeepAll<T>(root, selector)[0] || null;
+}

@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Catch up demo</title>
+    <style>
+      body {
+        margin: 0;
+        background: #f4f2ee;
+        color: #191919;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      .shell {
+        max-width: 760px;
+        padding: 32px 24px 160px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 20px;
+      }
+      .catchup-card {
+        background: #fff;
+        border: 1px solid #e0dfdc;
+        border-radius: 12px;
+        padding: 18px 20px;
+        margin-bottom: 14px;
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+      }
+      .catchup-card img {
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        background: #d9e5f5;
+        object-fit: cover;
+        flex: none;
+      }
+      .catchup-card .body {
+        flex: 1;
+        min-width: 0;
+      }
+      .catchup-card .name {
+        font-weight: 700;
+        font-size: 15px;
+        color: #191919;
+        text-decoration: none;
+        display: inline-block;
+      }
+      .catchup-card p {
+        margin: 3px 0 12px;
+        color: #666;
+        font-size: 14px;
+      }
+      .catchup-card .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .wish-btn,
+      .like-btn {
+        border: 1px solid #0a66c2;
+        color: #0a66c2;
+        background: #fff;
+        border-radius: 999px;
+        padding: 6px 14px;
+        font-weight: 600;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .like-btn {
+        border-color: #d6d6d6;
+        color: #56687a;
+      }
+      .like-btn[aria-pressed="true"] {
+        background: #eaf3ff;
+        border-color: #0a66c2;
+        color: #0a66c2;
+      }
+      .msg-overlay {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        width: 430px;
+        height: 520px;
+        background: #fff;
+        border: 1px solid #d9d9d9;
+        border-radius: 10px;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+        display: flex;
+        flex-direction: column;
+        z-index: 1000;
+      }
+      .msg-overlay-bubble-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 16px;
+        border-bottom: 1px solid #e7e7e7;
+      }
+      .msg-overlay-bubble-header h2 {
+        margin: 0;
+        font-size: 15px;
+      }
+      .msg-overlay-bubble-header button {
+        border: none;
+        background: transparent;
+        font-size: 22px;
+        line-height: 1;
+        cursor: pointer;
+        color: #666;
+      }
+      .msg-thread {
+        flex: 1;
+        overflow: auto;
+        padding: 16px;
+        background: #f9fafb;
+        font-size: 14px;
+      }
+      .msg-thread .bubble {
+        background: #fff;
+        border: 1px solid #e5e7eb;
+        border-radius: 10px;
+        padding: 9px 12px;
+        margin: 0 0 10px;
+      }
+      .msg-form {
+        border-top: 1px solid #e7e7e7;
+        padding: 12px 14px 14px;
+      }
+      .msg-form__contenteditable {
+        min-height: 56px;
+        max-height: 100px;
+        overflow: auto;
+        border: 1px solid #d9d9d9;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 14px;
+        outline: none;
+        background: #fff;
+      }
+      .msg-form__footer {
+        display: flex;
+        justify-content: flex-end;
+        padding-top: 9px;
+      }
+      .msg-form__send-button {
+        border: none;
+        border-radius: 999px;
+        background: #0a66c2;
+        color: #fff;
+        font-weight: 600;
+        padding: 8px 22px;
+        cursor: pointer;
+      }
+      .sent {
+        color: #0a7a33;
+        font-weight: 600;
+        margin-top: 10px;
+        font-size: 13px;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <h1>Catch up</h1>
+      <div id="cards"></div>
+
+      <section class="feed-post feed-shared-update-v2" style="background:#fff;border:1px solid #e0dfdc;border-radius:12px;padding:18px 20px;margin-top:26px;">
+        <div class="update-components-actor" style="display:flex;gap:10px;align-items:center;margin-bottom:10px;">
+          <img alt="Rajat Malik" src="" style="width:44px;height:44px;border-radius:50%;background:#d9e5f5;" />
+          <div>
+            <a href="/in/rajat-malik/" style="font-weight:700;color:#191919;text-decoration:none;">Rajat Malik</a>
+            <div style="color:#666;font-size:13px;">Product Engineer</div>
+          </div>
+        </div>
+        <p style="margin:0 0 14px;font-size:14px;">I’m happy to share that I’m starting a new position as Senior Software Engineer at Apple!</p>
+        <div class="comments-comment-box" style="border-top:1px solid #eee;padding-top:12px;">
+          <div class="comments-comment-texteditor">
+            <div class="ql-editor" contenteditable="true" data-placeholder="Add a comment…" style="min-height:44px;border:1px solid #d9d9d9;border-radius:8px;padding:10px;font-size:14px;"></div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;padding-top:8px;">
+            <button type="button" class="comments-comment-box__submit-button" style="border:none;border-radius:999px;background:#0a66c2;color:#fff;font-weight:600;padding:7px 18px;cursor:pointer;">Post</button>
+          </div>
+          <div class="demo-comments"></div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      // A deterministic LinkedIn-shaped fixture for the Catch-up feature. The
+      // extension is loaded from dist/ after these cards exist.
+      const cards = [
+        {
+          name: "Amarinder Singh",
+          slug: "amarinder-singh",
+          event: "Celebrate Amarinder's birthday today",
+          action: "Say happy birthday",
+          prefill: "Happy birthday!",
+          likeCount: 3,
+        },
+        {
+          name: "Om Prakash Nishad",
+          slug: "om-prakash-nishad",
+          event: "Completed 4 years at Wipro",
+          action: "Say congrats",
+          prefill: "Congrats on your 4 year work anniversary at Wipro!",
+          likeCount: 1,
+        },
+        {
+          name: "Ishita Rajguru",
+          slug: "ishita-rajguru",
+          event: "Started a new position as Product Lead at WebCodeGenie Technology Pvt Ltd",
+          action: "Say congrats",
+          prefill: "Congrats on your new role!",
+          likeCount: 0,
+        },
+      ];
+
+      const cardsRoot = document.getElementById("cards");
+      const overlay = document.createElement("div");
+      overlay.className = "msg-overlay hidden";
+      overlay.innerHTML = `
+        <div class="msg-overlay-bubble-header">
+          <h2 class="msg-overlay-bubble-header__title"></h2>
+          <button type="button" aria-label="Close">×</button>
+        </div>
+        <div class="msg-thread"></div>
+        <div class="msg-form">
+          <div class="msg-form__contenteditable" contenteditable="true"></div>
+          <div class="msg-form__footer">
+            <button type="button" class="msg-form__send-button" aria-label="Send">Send</button>
+          </div>
+        </div>
+      `;
+
+      const overlayTitle = overlay.querySelector(".msg-overlay-bubble-header__title");
+      const thread = overlay.querySelector(".msg-thread");
+      const editor = overlay.querySelector(".msg-form__contenteditable");
+      const sendButton = overlay.querySelector(".msg-form__send-button");
+      const closeButton = overlay.querySelector(".msg-overlay-bubble-header button");
+      let activeCard = null;
+
+      function showOverlay(card) {
+        activeCard = card;
+        overlayTitle.textContent = card.name;
+        thread.innerHTML = "";
+        const bubble = document.createElement("div");
+        bubble.className = "bubble";
+        bubble.textContent = card.prefill;
+        thread.appendChild(bubble);
+        editor.textContent = card.prefill;
+        if (!overlay.isConnected) document.body.appendChild(overlay);
+        overlay.classList.remove("hidden");
+      }
+
+      closeButton.addEventListener("click", () => {
+        overlay.classList.add("hidden");
+        overlay.remove();
+      });
+
+      sendButton.addEventListener("click", () => {
+        const text = (editor.innerText || "").trim();
+        if (!text || !activeCard) return;
+        const bubble = document.createElement("div");
+        bubble.className = "bubble";
+        bubble.textContent = text;
+        thread.appendChild(bubble);
+        thread.scrollTop = thread.scrollHeight;
+        editor.textContent = "";
+        const sent = document.createElement("div");
+        sent.className = "sent";
+        sent.textContent = "Message sent";
+        activeCard.element.querySelector(".sent")?.remove();
+        activeCard.element.appendChild(sent);
+      });
+
+      cards.forEach((card) => {
+        const element = document.createElement("div");
+        element.className = "catchup-card";
+        element.innerHTML = `
+          <a href="/in/${card.slug}/"><img alt="${card.name}" /></a>
+          <div class="body">
+            <a class="name" href="/in/${card.slug}/">${card.name}</a>
+            <p>${card.event}</p>
+            <a href="/feed/update/urn:li:activity:123/" style="display:none;">View post</a>
+            <div class="actions">
+              <button type="button" class="wish-btn">${card.action}</button>
+              <button type="button" class="like-btn" aria-label="Like" aria-pressed="false">
+                👍 <span>${card.likeCount}</span>
+              </button>
+            </div>
+          </div>
+        `;
+        const wishButton = element.querySelector(".wish-btn");
+        const likeButton = element.querySelector(".like-btn");
+        const likeCount = likeButton.querySelector("span");
+        const record = { name: card.name, element, likeButton };
+        wishButton.addEventListener("click", () => showOverlay(record));
+        likeButton.addEventListener("click", () => {
+          const liked = likeButton.getAttribute("aria-pressed") === "true";
+          likeButton.setAttribute("aria-pressed", liked ? "false" : "true");
+          likeCount.textContent = String(
+            Math.max(0, card.likeCount + (liked ? 0 : 1))
+          );
+        });
+        cardsRoot.appendChild(element);
+      });
+
+      // Feed post comment box: the same content script handles it with the
+      // normal AI Reply button. Insert fills the comment box and stops; the
+      // user presses the Post button himself.
+      const postEditor = document.querySelector(".feed-post .ql-editor");
+      const postButton = document.querySelector(
+        ".feed-post .comments-comment-box__submit-button"
+      );
+      const demoComments = document.querySelector(".feed-post .demo-comments");
+
+      postButton.addEventListener("click", () => {
+        const text = (postEditor.innerText || "").trim();
+        if (!text) return;
+        const bubble = document.createElement("div");
+        bubble.textContent = text;
+        bubble.style.cssText =
+          "margin-top:10px;padding:8px 10px;background:#f3f6f8;border-radius:8px;font-size:13px;";
+        demoComments.appendChild(bubble);
+        postEditor.textContent = "";
+        const toast = document.createElement("div");
+        toast.className = "artdeco-toast-item";
+        toast.textContent = "Comment posted";
+        toast.style.cssText =
+          "position:fixed;bottom:18px;left:18px;background:#0a7a33;color:#fff;padding:10px 16px;border-radius:8px;font-size:13px;z-index:2000;";
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 2000);
+      });
+
+      // Minimal chrome.* surface used by the content script. The generation
+      // response is deterministic so the approval flow can be tested offline.
+      const settings = {
+        provider: "gemini",
+        providers: {},
+        apiKey: "",
+        tone: "friendly",
+        maxLength: 500,
+        defaultAction: "insert",
+        rateLimit: 50,
+        stealthMode: true,
+        floatingButton: true,
+        mentionRecipient: true,
+        mentionStyle: "name",
+      };
+
+      window.chrome = {
+        runtime: {
+          lastError: undefined,
+          sendMessage(message, callback) {
+            if (message.type === "GET_SETTINGS") {
+              callback?.({ type: "SETTINGS_RESPONSE", settings });
+              return;
+            }
+            if (message.type === "GENERATE_REPLY") {
+              window.__catchupRequests = window.__catchupRequests || [];
+              window.__catchupRequests.push(message.payload);
+              const mention = message.payload?.mention;
+              const mentionName = mention?.name || mention?.username;
+              const name =
+                message.payload?.recipientName || mentionName || "there";
+              const first = name.split(" ")[0];
+              const contextText = message.payload?.postText || "";
+              const body = /birthday/i.test(contextText)
+                ? `${first}, wishing you a very happy birthday! Hope your day is as wonderful as you are.`
+                : /years? at/i.test(contextText)
+                ? mentionName
+                  ? "congratulations on this work anniversary! Here's to many more."
+                  : `${first}, congratulations on this work anniversary! Here's to many more.`
+                : mentionName
+                ? "congratulations on the new role! Wishing you every success."
+                : `${first}, congratulations on the new role! Wishing you every success.`;
+              callback?.({
+                success: true,
+                reply: mentionName ? `@${mentionName} ${body}` : body,
+                usageCount: 1,
+              });
+            }
+          },
+          onMessage: { addListener() {} },
+        },
+        storage: {
+          onChanged: { addListener() {} },
+        },
+      };
+    </script>
+    <script src="/dist/contentScript.js"></script>
+  </body>
+</html>
