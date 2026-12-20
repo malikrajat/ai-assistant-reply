@@ -430,6 +430,72 @@ check(
     /Do not\s+write an @mention/i.test(reframePrompt)
 );
 
+// ------------------------------------------------- messaging transcripts -----
+
+const transcript = [
+  "You: It was great catching up about the role.",
+  "Priya Sharma: Thank you so much",
+].join("\n");
+
+const messagePrompt = api.buildPrompt(transcript, settings, {
+  surface: "message",
+  mode: "reply",
+  charLimit: 300,
+  recipientName: "Priya Sharma",
+  mentionText: "@Priya Sharma",
+});
+
+check(
+  "message prompt tells the model the last line is the newest message",
+  /LAST line/i.test(messagePrompt) && /newest message/i.test(messagePrompt)
+);
+check(
+  "message prompt asks for a reply to the last message only",
+  /Reply directly to what the LAST line says/i.test(messagePrompt) &&
+    /do not reply to an earlier message/i.test(messagePrompt)
+);
+check(
+  "message prompt allows a short natural reply to a simple thank-you",
+  /simple\s+"thank you"|simple\s+thank-you/i.test(messagePrompt) &&
+    /briefly/i.test(messagePrompt)
+);
+check(
+  "message prompt forbids inventing shared history or projects",
+  /Never invent shared projects/i.test(messagePrompt) &&
+    /past working relationship/i.test(messagePrompt)
+);
+check(
+  "message prompt does not force a concrete detail from the context",
+  !/must reference something concrete/i.test(messagePrompt)
+);
+check(
+  "message prompt includes every transcript line in order",
+  messagePrompt.includes(
+    "You: It was great catching up about the role.\nPriya Sharma: Thank you so much"
+  )
+);
+
+const cleanedTranscript = api.sanitizeConversationText(transcript);
+check(
+  "conversation transcripts keep their line breaks",
+  cleanedTranscript === transcript,
+  `(got "${cleanedTranscript}")`
+);
+
+const longTranscript =
+  Array.from(
+    { length: 120 },
+    (_, index) => `Message ${index} ${"x".repeat(24)}`
+  ).join("\n") + "\nPriya Sharma: Thank you so much";
+const tailTranscript = api.sanitizeConversationText(longTranscript, 320);
+
+check(
+  "long transcript truncation keeps the newest message",
+  tailTranscript.includes("Thank you so much") &&
+    !tailTranscript.includes("Message 0 "),
+  `(got "${tailTranscript.slice(0, 80)}...")`
+);
+
 // ---------------------------------------------------------- provider wiring --
 
 const requests = [];

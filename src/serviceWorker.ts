@@ -4,7 +4,12 @@ import {
   MessageToBackground,
 } from "./types/index.js";
 import { getSettings } from "./utils/storage.js";
-import { callLLM, resolveProviderConfig, sanitizePostText } from "./utils/api.js";
+import {
+  callLLM,
+  resolveProviderConfig,
+  sanitizeConversationText,
+  sanitizePostText,
+} from "./utils/api.js";
 import { getSurfaceLimit } from "./utils/composers.js";
 import {
   applyMention,
@@ -112,8 +117,12 @@ async function handleGenerateReply(
     // Validate post text
     validatePostText(postText);
 
-    // Sanitize post text
-    const sanitizedText = sanitizePostText(postText);
+    // Sanitize post text. Conversation transcripts keep their line breaks so the
+    // model can tell the latest message from the earlier ones.
+    const sanitizedText =
+      surface === "message"
+        ? sanitizeConversationText(postText)
+        : sanitizePostText(postText);
     console.log(
       `[Service Worker] Post text sanitized (${sanitizedText.length} chars)`
     );

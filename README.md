@@ -1,7 +1,7 @@
 # LinkedIn AI Reply Assistant
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.0-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.3.0">
+  <img src="https://img.shields.io/badge/version-1.4.0-blue?logo=googlechrome&logoColor=white" alt="Extension version 1.4.0">
   <img src="https://img.shields.io/badge/Manifest-V3-success" alt="Manifest V3">
   <img src="https://img.shields.io/badge/Chrome-91%2B-blue?logo=googlechrome&logoColor=white" alt="Chrome 91 or newer">
   <img src="https://img.shields.io/badge/TypeScript-strict-blue?logo=typescript&logoColor=white" alt="Strict TypeScript">
@@ -1960,6 +1960,16 @@ other provider names are trademarks of their respective owners.
 Release history and downloadable builds live on the
 [GitHub releases page](https://github.com/malikrajat/ai-assistant-reply/releases).
 
+### 1.4.0 — Accurate latest-message chat replies
+
+- Chat-window **AI Reply** now reads messages from the exact clicked conversation window, ignoring the sidebar, header, composer and other open chats
+- Keeps the last 8 messages (newest ~2,000 characters) as a line-preserving transcript, labeled `You:` or the recipient, with the newest message last
+- Handles reversed or restyled message layouts; the fallback keeps the newest tail instead of the beginning of old history
+- Message prompts now reply to the last line, allow a short natural response to simple acknowledgements like "Thank you so much", and forbid inventing shared projects or a past working relationship
+- Conversation transcripts keep their line breaks through sanitization so the model can distinguish the latest message from earlier ones
+- Messaging triggers now work in LinkedIn's newer layouts: the content script also runs inside the same-origin `/preload/` messaging iframe, scans open shadow roots such as `#interop-outlet`, and falls back to an inline composer button if a chat-window wrapper is not recognised
+- Added smoke and prompt regression tests for long histories, restyled chats, multiple chat windows and open-shadow-root messaging overlays
+
 ### 1.3.0 — Catch-up wishes and manual sending
 
 - New **AI Wish** button on every My Network → Catch-up card (birthdays, work anniversaries, job
@@ -2086,7 +2096,7 @@ This project is licensed under the MIT License.
 
 ## Statistics
 
-[![Version](https://img.shields.io/badge/version-1.3.0-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue?logo=googlechrome)](https://github.com/malikrajat/ai-assistant-reply/releases)
 [![GitHub issues](https://img.shields.io/github/issues/malikrajat/ai-assistant-reply.svg)](https://github.com/malikrajat/ai-assistant-reply/issues)
 [![GitHub stars](https://img.shields.io/github/stars/malikrajat/ai-assistant-reply.svg?style=social)](https://github.com/malikrajat/ai-assistant-reply/stargazers)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/malikrajat/ai-assistant-reply)

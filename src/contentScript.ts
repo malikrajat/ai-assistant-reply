@@ -26,6 +26,7 @@ import {
   insertTextIntoComposer,
   isEditableComposerElement,
   openCommentEditor,
+  resolveMessageWindowRoot,
 } from "./utils/composers.js";
 import {
   ComposerContext,
@@ -68,7 +69,14 @@ import {
   savePendingCatchupComment,
   type PendingCatchupComment,
 } from "./utils/pendingComment.js";
-import { SELECTORS } from "./utils/dom.js";
+import {
+  SELECTORS,
+  getOpenShadowRoots,
+  onOpenShadowRootDiscovered,
+  queryDeep,
+  queryDeepAll,
+  registerShadowRootsIn,
+} from "./utils/dom.js";
 
 console.log("[Content Script] LinkedIn AI Reply Assistant loaded");
 
@@ -164,19 +172,38 @@ function injectButtons(): void {
   let injectedCount = 0;
 
   composers.forEach((composer) => {
-    // Messaging composers (including restyled chat windows) get one
-    // window-level trigger each (see ensureMessageWindowButtons). Skipping them
-    // here avoids duplicates and keeps the trigger focus-independent.
-    if (
-      composer.surface === "message" ||
-      messageWindows.some(
-        (win) =>
-          win.root === composer.element ||
-          win.root.contains(composer.element) ||
-          win.root === composer.container ||
-          win.root.contains(composer.container)
-      )
-    ) {
+    const coveredByWindow = messageWindows.some(
+      (win) =>
+        win.root === composer.element ||
+        win.root.contains(composer.element) ||
+        win.root === composer.container ||
+        win.root.contains(composer.container)
+    );
+
+    // Messaging composers normally get the window-level trigger (see
+    // ensureMessageWindowButtons). If the chat window was not recognised - for
+    // example LinkedIn rendered a new layout - fall back to the classic inline
+    // button on the composer itself so Messaging never ends up with no trigger.
+    if (composer.surface === "message") {
+      if (coveredByWindow || alreadyHasButton(composer.container)) {
+        return;
+      }
+
+      try {
+        const windowRoot =
+          resolveMessageWindowRoot(composer.element) || composer.container;
+        const button = createMessageWindowButton(windowRoot);
+        findInsertionPoint(composer).appendChild(button);
+        injectedCount++;
+      } catch (error) {
+        console.error("[Content Script] Error injecting message button:", error);
+      }
+      return;
+    }
+
+    // Other composers inside an identified chat window are covered by that
+    // window's trigger; skipping them avoids duplicates.
+    if (coveredByWindow) {
       return;
     }
 
@@ -748,23 +775,57 @@ function findInsertionPoint(composer: ComposerInfo): HTMLElement {
 /**
  * Sets up mutation observer to watch for dynamically loaded content
  */
-function setupMutationObserver(): void {
-  const observer = new MutationObserver(() => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-    }
+let contentObserver: MutationObserver | null = null;
+const observedShadowRoots = new WeakSet<object>();
 
-    debounceTimer = window.setTimeout(() => {
-      injectButtons();
-      ensureMessagingTrigger();
-    }, 300);
+function scheduleInjectionScan(): void {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+  }
+
+  debounceTimer = window.setTimeout(() => {
+    injectButtons();
+    ensureMessagingTrigger();
+  }, 300);
+}
+
+function observeShadowRoot(root: ShadowRoot): void {
+  if (!contentObserver || !root) return;
+  if (observedShadowRoots.has(root as unknown as object)) return;
+  observedShadowRoots.add(root as unknown as object);
+
+  try {
+    contentObserver.observe(root as unknown as Node, {
+      childList: true,
+      subtree: true,
+    });
+  } catch (error) {
+    console.warn("[Content Script] Could not observe shadow root:", error);
+  }
+}
+
+function setupMutationObserver(): void {
+  const observer = new MutationObserver((records) => {
+    // Newly added nodes may themselves be shadow hosts (e.g. LinkedIn's
+    // #interop-outlet messaging surface). Register them immediately so the
+    // next scan can also search inside their shadow tree.
+    for (const record of records || []) {
+      const addedNodes = (record as MutationRecord).addedNodes;
+      if (!addedNodes) continue;
+      addedNodes.forEach((node) => registerShadowRootsIn(node));
+    }
+    scheduleInjectionScan();
   });
 
+  contentObserver = observer;
   observer.observe(document.body, {
     childList: true,
     subtree: true,
   });
 
+  registerShadowRootsIn(document.body);
+  onOpenShadowRootDiscovered((root) => observeShadowRoot(root));
+  getOpenShadowRoots(true);
   console.log("[Content Script] Mutation observer set up");
 }
 
@@ -884,22 +945,73 @@ function hideFloatingButton(): void {
   floatingComposer = null;
 }
 
+function hasMessagingInteropFrame(): boolean {
+  try {
+    return Boolean(
+      document.querySelector(
+        'iframe[data-testid="interop-iframe"], iframe[src*="/preload/"], iframe[src*="interop"]'
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
- * True on the Messaging page or while a chat overlay is open.
+ * True when the page itself shows the Messaging UI. The UI may live inside an
+ * open shadow root (profile-page compose overlay) or inside the same-origin
+ * /preload/ messaging frame on LinkedIn's newer messaging shell.
  */
 function isMessagingSurface(): boolean {
   try {
+    const overlayUi = queryDeep(
+      document,
+      [
+        ".msg-overlay-conversation-bubble",
+        "[class*='msg-overlay-conversation-bubble']",
+        "[class*='msg-overlay-conversation']",
+        "[data-view-name='message-overlay-conversation-bubble-item']",
+        "[data-msg-overlay-conversation-bubble-is-minimized]",
+        "[role='dialog'][aria-label='Messaging']",
+        "[data-view-name='message-overlay-header']",
+      ].join(", ")
+    );
+    if (overlayUi) return true;
+
     const path = window.location?.pathname || "";
     const href = window.location?.href || "";
-    if (/\/messaging(?:\/|$)/i.test(path) || /\/messaging(?:\/|$)/i.test(href)) {
-      return true;
+    const onMessagingUrl =
+      /\/messaging(?:\/|$)/i.test(path) || /\/messaging(?:\/|$)/i.test(href);
+    if (onMessagingUrl) {
+      // LinkedIn's newer /messaging/thread/... shell keeps the real Messaging
+      // app in a full-screen same-origin iframe. This frame is only the shell;
+      // the content script inside the iframe owns the messaging triggers.
+      return !hasMessagingInteropFrame();
     }
 
-    return Boolean(
-      document.querySelector(
-        "[class*='msg-overlay-conversation-bubble'], .msg-overlay-conversation-bubble, [class*='msg-overlay-conversation']"
-      )
-    );
+    // Inside the same-origin messaging iframe the URL is /preload/, not
+    // /messaging/, so recognise the messaging DOM itself in a subframe.
+    const inSubFrame =
+      typeof window.top !== "undefined" &&
+      window.top !== null &&
+      window.top !== window;
+    if (inSubFrame) {
+      return Boolean(
+        queryDeep(
+          document,
+          [
+            ".msg-thread",
+            "[class*='msg-thread']",
+            ".msg-s-message-list",
+            "[class*='msg-s-message-list']",
+            ".msg-form__contenteditable",
+            "[class*='msg-form']",
+          ].join(", ")
+        )
+      );
+    }
+
+    return false;
   } catch {
     return false;
   }
@@ -925,6 +1037,9 @@ function setupMessagingTrigger(): void {
   if (messagingScanTimer !== null) return;
 
   const tick = (): void => {
+    // Also discover and observe shadow hosts (e.g. LinkedIn's #interop-outlet)
+    // that may have mounted without a light-DOM mutation.
+    getOpenShadowRoots(true);
     ensureMessagingTrigger();
     if (isCatchupPage()) {
       injectCatchupButtons();
@@ -936,6 +1051,12 @@ function setupMessagingTrigger(): void {
 }
 
 function ensureMessagingTrigger(): void {
+  // Chat windows can exist on any LinkedIn page (profile-page compose overlay,
+  // messaging iframe, etc.), so keep their triggers up to date before checking
+  // whether the fixed Messaging fallback button belongs on this surface.
+  const windows = findMessageWindows();
+  ensureMessageWindowButtons(windows);
+
   if (!isMessagingSurface()) {
     messagingFixedButton?.remove();
     messagingFixedButton = null;
@@ -944,9 +1065,7 @@ function ensureMessagingTrigger(): void {
   }
 
   ensureMessagingFixedButton();
-  ensureMessageWindowButtons();
 
-  const windows = findMessageWindows();
   if (windows.length === 0) {
     logMessagingOnce(
       "Messaging page detected, but no conversation window is visible yet. Open a conversation and the AI Reply button will appear inside it."
@@ -968,14 +1087,16 @@ function findMessageWindowInsertionPoint(
   root: HTMLElement,
   composer: ComposerInfo | null
 ): HTMLElement {
-  const form = root.querySelector<HTMLElement>(
-    ".msg-form, [class*='msg-form'], [class*='chat-form'], [class*='message-form'], [class*='compose-form'], form"
+  const form = queryDeep<HTMLElement>(
+    root,
+    ".msg-form, [class*='msg-form'], [id^='msg-form'], [class*='chat-form'], [class*='message-form'], [class*='compose-form'], form"
   );
 
   const candidates: Array<HTMLElement | null> = [];
   if (form) {
     candidates.push(
-      form.querySelector<HTMLElement>(
+      queryDeep<HTMLElement>(
+        form,
         ".msg-form__footer, [class*='msg-form__footer'], [class*='form__footer']"
       )
     );
@@ -983,12 +1104,14 @@ function findMessageWindowInsertionPoint(
   if (composer?.container) candidates.push(composer.container);
   if (form) candidates.push(form);
   candidates.push(
-    root.querySelector<HTMLElement>(
-      ".msg-overlay-bubble-header, [class*='msg-overlay-bubble-header'], [class*='thread-header'], [class*='conversation-header'], header"
+    queryDeep<HTMLElement>(
+      root,
+      ".msg-overlay-bubble-header, [class*='msg-overlay-bubble-header'], [data-view-name='message-overlay-header'], [data-view-name='conversation-header'], [class*='thread-header'], [class*='conversation-header'], header"
     )
   );
   candidates.push(root);
 
+  const validCandidates: HTMLElement[] = [];
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (candidate.closest(".ai-reply-modal-container")) continue;
@@ -1002,10 +1125,52 @@ function findMessageWindowInsertionPoint(
     ) {
       continue;
     }
-    return candidate;
+    validCandidates.push(candidate);
   }
 
-  return root;
+  // Prefer a rendered target (LinkedIn can leave a hidden footer in the DOM).
+  return (
+    validCandidates.find((candidate) => isElementVisible(candidate)) ||
+    validCandidates[0] ||
+    root
+  );
+}
+
+/**
+ * Builds the chat-window trigger button. Clicking it resolves the exact window
+ * from the button itself first, so it survives LinkedIn re-rendering the root
+ * and works for windows inside a shadow root or the messaging iframe.
+ */
+function createMessageWindowButton(root: HTMLElement): HTMLButtonElement {
+  const button = createButton("AI Reply");
+  button.classList.add("ai-reply-msg-window", "ai-reply-msg-inline");
+  button.style.position = "relative";
+  button.style.zIndex = "30";
+  button.style.flexShrink = "0";
+  button.setAttribute(
+    "title",
+    "Read the recent messages in this chat and draft a tagged reply"
+  );
+
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const liveRoot =
+      resolveMessageWindowRoot(button) ||
+      (root.isConnected ? root : null) ||
+      findActiveMessageWindow();
+
+    if (!liveRoot) {
+      showNotification(
+        "Could not find an open conversation window. Open a chat and try again.",
+        "error"
+      );
+      return;
+    }
+    void handleMessageWindowReply(liveRoot, button);
+  });
+
+  return button;
 }
 
 /**
@@ -1017,38 +1182,10 @@ function ensureMessageWindowButtons(
   windows: Array<{ root: HTMLElement; composer: ComposerInfo | null }> = findMessageWindows()
 ): void {
   for (const { root, composer } of windows) {
-    if (root.querySelector(".ai-reply-msg-window")) continue;
+    if (queryDeep(root, ".ai-reply-msg-window")) continue;
 
     try {
-      const button = createButton("AI Reply");
-      button.classList.add("ai-reply-msg-window", "ai-reply-msg-inline");
-      button.style.position = "relative";
-      button.style.zIndex = "30";
-      button.style.flexShrink = "0";
-      button.setAttribute(
-        "title",
-        "Read the recent messages in this chat and draft a tagged reply"
-      );
-
-      button.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const liveRoot = root.isConnected
-          ? root
-          : (button.closest(
-              ".msg-overlay-conversation-bubble, [class*='msg-overlay-conversation-bubble'], .msg-thread, [class*='msg-thread'], [class*='message-thread']"
-            ) as HTMLElement | null) || findActiveMessageWindow();
-
-        if (!liveRoot) {
-          showNotification(
-            "Could not find an open conversation window. Open a chat and try again.",
-            "error"
-          );
-          return;
-        }
-        void handleMessageWindowReply(liveRoot, button);
-      });
-
+      const button = createMessageWindowButton(root);
       const target = findMessageWindowInsertionPoint(root, composer);
       target.appendChild(button);
       console.log("[Messaging] AI Reply button added inside the open chat window");
@@ -1099,15 +1236,17 @@ async function handleMessageWindowReply(
   root: HTMLElement,
   button: HTMLButtonElement
 ): Promise<void> {
-  const composer = findMessageComposerInScope(root);
-  const baseContext = getMessageWindowContext(root);
+  // Always work on the exact conversation window that was clicked.
+  const scope = resolveMessageWindowRoot(root) || root;
+  const composer = findMessageComposerInScope(scope);
+  const baseContext = getMessageWindowContext(scope);
 
   // A prefilled Catch-up wish may arrive in a chat overlay/thread. Find its
   // editor even if the generic message-composer finder missed it.
   let draftEditor = composer?.element || null;
   if (!draftEditor) {
     const editables = Array.from(
-      root.querySelectorAll<HTMLElement>("[contenteditable], textarea")
+      scope.querySelectorAll<HTMLElement>("[contenteditable], textarea")
     );
     draftEditor =
       editables.find(
@@ -1122,16 +1261,16 @@ async function handleMessageWindowReply(
     : draftEditor
     ? {
         element: draftEditor,
-        container: root,
+        container: scope,
         surface: "message",
         label: "AI Reply",
-        windowRoot: root,
+        windowRoot: scope,
       }
     : null;
 
   const reframe =
     draftComposer &&
-    buildCatchupReframeContext(draftComposer, baseContext, root);
+    buildCatchupReframeContext(draftComposer, baseContext, scope);
 
   let context: ComposerContext = baseContext;
   let label = composer?.label || "AI Reply";
@@ -1151,13 +1290,13 @@ async function handleMessageWindowReply(
   }
 
   const targetComposer: ComposerInfo = draftComposer
-    ? { ...draftComposer, label, windowRoot: root }
+    ? { ...draftComposer, label, windowRoot: scope }
     : {
-        element: root,
-        container: root,
+        element: scope,
+        container: scope,
         surface: "message",
         label,
-        windowRoot: root,
+        windowRoot: scope,
       };
 
   console.log(
@@ -1215,8 +1354,9 @@ async function triggerMessagingReply(button: HTMLButtonElement): Promise<void> {
   const root = findActiveMessageWindow();
 
   if (!root) {
-    const editables = Array.from(
-      document.querySelectorAll<HTMLElement>("[contenteditable], textarea")
+    const editables = queryDeepAll<HTMLElement>(
+      document,
+      "[contenteditable], textarea"
     )
       .slice(0, 25)
       .map((element) => ({
@@ -1253,6 +1393,12 @@ async function triggerMessagingReply(button: HTMLButtonElement): Promise<void> {
 function setupShortcutListener(): void {
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "TRIGGER_REPLY") {
+      // On LinkedIn's newer messaging shell the real Messaging app lives in a
+      // child frame; let that frame handle the shortcut instead of showing a
+      // "no text box" toast in the shell.
+      if (!isMessagingSurface() && hasMessagingInteropFrame()) {
+        return false;
+      }
       void triggerForActiveComposer();
     }
 
@@ -1260,7 +1406,7 @@ function setupShortcutListener(): void {
       try {
         sendResponse({
           ok: true,
-          messaging: isMessagingSurface(),
+          messaging: isMessagingSurface() || hasMessagingInteropFrame(),
           url: window.location?.href || "",
           composers: findComposers().length,
         });
@@ -1966,7 +2112,8 @@ async function resolveLiveComposer(
 
     // Some LinkedIn layouts render the message box as a non-editable
     // placeholder until it is clicked once.
-    const placeholder = root.querySelector<HTMLElement>(
+    const placeholder = queryDeep<HTMLElement>(
+      root,
       "button[aria-label*='Write a message' i], [class*='msg-form__placeholder'], [class*='msg-form'] [contenteditable='false'], [class*='msg-form'] [role='textbox'], [class*='chat-form'] [contenteditable='false'], textarea[aria-label*='message' i]"
     );
     if (placeholder) {

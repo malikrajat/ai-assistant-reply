@@ -464,7 +464,7 @@ const localStore = {};
 const chromeStub = {
   runtime: {
     lastError: undefined,
-    getManifest: () => ({ version: "1.3.0" }),
+    getManifest: () => ({ version: "1.4.0" }),
     sendMessage(message, callback) {
       sentMessages.push(message);
       if (message.type === "GET_SETTINGS") {
@@ -1011,9 +1011,18 @@ async function main() {
   console.log("Content script smoke test\n");
 
   const code = readFileSync(bundlePath, "utf8");
+  const manifest = JSON.parse(
+    readFileSync(resolve(rootDir, "dist/manifest.json"), "utf8")
+  );
+  const contentScriptEntry = manifest.content_scripts?.[0];
 
   check("bundle has no static import statements", !/\bimport\s*[{('"]/.test(code));
   check("bundle has no dynamic import()", !/\bimport\(/.test(code));
+  check(
+    "content script is injected into LinkedIn frames (messaging iframe)",
+    contentScriptEntry?.all_frames === true,
+    `(all_frames: ${contentScriptEntry?.all_frames})`
+  );
 
   vm.runInNewContext(code, vm.createContext(sandbox), {
     filename: "dist/contentScript.js",
@@ -1749,6 +1758,417 @@ async function main() {
       5000
     )
   );
+
+  windowStub.location = undefined;
+
+  // ------------------------------------- chat-window context freshness -------
+  windowStub.location = {
+    href: "https://www.linkedin.com/messaging/",
+    pathname: "/messaging/",
+    origin: "https://www.linkedin.com",
+  };
+
+  function buildClassicThread(
+    className,
+    recipientName,
+    profileSlug,
+    messages,
+    parent = body
+  ) {
+    const win = documentStub.createElement("div");
+    win.className = className;
+    parent.appendChild(win);
+
+    const header = documentStub.createElement("div");
+    header.className = "msg-overlay-bubble-header";
+    win.appendChild(header);
+
+    const link = documentStub.createElement("a");
+    link.setAttribute(
+      "href",
+      `https://www.linkedin.com/in/${profileSlug}/`
+    );
+    header.appendChild(link);
+
+    const title = documentStub.createElement("h2");
+    title.className = "msg-overlay-bubble-header__title";
+    title.textContent = recipientName;
+    link.appendChild(title);
+
+    const list = documentStub.createElement("ul");
+    list.className = "msg-s-message-list";
+    win.appendChild(list);
+
+    messages.forEach((message, index) => {
+      const item = documentStub.createElement("li");
+      item.className = "msg-s-message-list__event";
+      list.appendChild(item);
+
+      const row = documentStub.createElement("div");
+      row.className =
+        "msg-s-event-listitem " +
+        (message.outgoing
+          ? "msg-s-event-listitem--me"
+          : "msg-s-event-listitem--other");
+      row._rect = {
+        width: 300,
+        height: 30,
+        top: index * 40,
+        left: 0,
+        right: 300,
+        bottom: index * 40 + 30,
+      };
+      item.appendChild(row);
+
+      const text = documentStub.createElement("div");
+      text.className = "msg-s-event-listitem__body";
+      text.textContent = message.text;
+      row.appendChild(text);
+    });
+
+    const form = documentStub.createElement("div");
+    form.className = "msg-form";
+    win.appendChild(form);
+
+    const editor = documentStub.createElement("div");
+    editor.className = "msg-form__contenteditable";
+    editor.setAttribute("contenteditable", "true");
+    form.appendChild(editor);
+
+    const footer = documentStub.createElement("div");
+    footer.className = "msg-form__footer";
+    form.appendChild(footer);
+
+    return { win, editor, footer };
+  }
+
+  // A long conversation whose latest message is a simple "Thank you so much".
+  const recentHistory = [
+    {
+      text: "We worked together at Acme Corp on the billing platform.",
+      outgoing: false,
+    },
+  ];
+  for (let index = 1; index <= 9; index++) {
+    recentHistory.push({
+      text: `Earlier message number ${index} about the project.`,
+      outgoing: index % 2 === 0,
+    });
+  }
+  recentHistory.push({
+    text: "Thanks for the quick call earlier.",
+    outgoing: true,
+  });
+  recentHistory.push({ text: "Thank you so much", outgoing: false });
+
+  const recentThread = buildClassicThread(
+    "msg-thread recent-context-thread",
+    "Priya Sharma",
+    "priya-sharma",
+    recentHistory
+  );
+
+  // A restyled chat with hashed classes and only a very old unrelated message
+  // before the latest one. The fallback must keep the newest text, not the top.
+  const restyledThread = documentStub.createElement("div");
+  restyledThread.className = "conversation-shell restyled-thread";
+  body.appendChild(restyledThread);
+
+  const restyledHeader = documentStub.createElement("div");
+  restyledHeader.className = "conversation-header";
+  restyledThread.appendChild(restyledHeader);
+
+  const restyledProfile = documentStub.createElement("a");
+  restyledProfile.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/riya-kapoor/"
+  );
+  restyledProfile.textContent = "Riya Kapoor";
+  restyledHeader.appendChild(restyledProfile);
+
+  const restyledMessages = documentStub.createElement("div");
+  restyledMessages.className = "hashed-messages";
+  restyledThread.appendChild(restyledMessages);
+
+  const restyledOld = documentStub.createElement("div");
+  restyledOld.className = "x91ka2";
+  restyledOld.textContent =
+    "We worked together at Northwind on many projects. " +
+    "filler text ".repeat(250);
+  restyledMessages.appendChild(restyledOld);
+
+  const restyledLatest = documentStub.createElement("div");
+  restyledLatest.className = "x91ka3";
+  restyledLatest.textContent = "Thank you so much";
+  restyledMessages.appendChild(restyledLatest);
+
+  const restyledForm = documentStub.createElement("div");
+  restyledForm.className = "chat-form";
+  restyledThread.appendChild(restyledForm);
+
+  const restyledEditor = documentStub.createElement("div");
+  restyledEditor.className = "hashed-editor";
+  restyledEditor.setAttribute("contenteditable", "true");
+  restyledForm.appendChild(restyledEditor);
+
+  const restyledSend = documentStub.createElement("button");
+  restyledSend.setAttribute("aria-label", "Send");
+  restyledForm.appendChild(restyledSend);
+
+  // Two open chat bubbles plus a sidebar: clicking one bubble's button must
+  // read only that conversation's messages.
+  const bubbleShell = documentStub.createElement("div");
+  bubbleShell.className = "messaging-page-shell";
+  body.appendChild(bubbleShell);
+
+  const sidebar = documentStub.createElement("div");
+  sidebar.className = "msg-conversations-container";
+  sidebar.textContent =
+    "We worked together at Secret Corp on confidential things.";
+  bubbleShell.appendChild(sidebar);
+
+  const bubbleA = buildClassicThread(
+    "msg-overlay-conversation-bubble",
+    "Mia Chen",
+    "mia-chen",
+    [{ text: "Thanks, talk soon", outgoing: false }],
+    bubbleShell
+  );
+  const bubbleB = buildClassicThread(
+    "msg-overlay-conversation-bubble",
+    "Noah Williams",
+    "noah-williams",
+    [{ text: "Thank you so much", outgoing: false }],
+    bubbleShell
+  );
+
+  triggerMutations();
+  const recentButton = await waitForValue(
+    () => recentThread.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const restyledButton = await waitForValue(
+    () => restyledThread.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const bubbleAButton = await waitForValue(
+    () => bubbleA.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  const bubbleBButton = await waitForValue(
+    () => bubbleB.win.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+
+  check(
+    "long chat windows get their own AI Reply button",
+    Boolean(recentButton) && Boolean(bubbleAButton) && Boolean(bubbleBButton)
+  );
+  check(
+    "restyled chat window gets its own AI Reply button",
+    Boolean(restyledButton)
+  );
+
+  if (recentButton) {
+    const before = sentMessages.length;
+    recentButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+    const lines = context.split("\n");
+
+    check("long chat window requested a reply", sent);
+    check(
+      "chat context ends with the actual latest message",
+      lines[lines.length - 1] === "Priya Sharma: Thank you so much",
+      `(last line: "${lines[lines.length - 1]}")`
+    );
+    check(
+      "chat context keeps the recent messages before it",
+      context.includes("Thanks for the quick call earlier.") &&
+        context.includes("You: Thanks for the quick call earlier."),
+      `(context: ${context})`
+    );
+    check(
+      "chat context drops older unrelated history",
+      !context.includes("worked together") &&
+        !context.includes("Earlier message number 1 "),
+      `(context: ${context})`
+    );
+  }
+
+  if (restyledButton) {
+    const before = sentMessages.length;
+    restyledButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+
+    check("restyled chat window requested a reply", sent);
+    check(
+      "restyled chat fallback keeps the latest message",
+      context.includes("Thank you so much"),
+      `(context: ${context})`
+    );
+    check(
+      "restyled chat fallback drops old unrelated history",
+      !context.includes("worked together"),
+      `(context: ${context.slice(0, 120)})`
+    );
+    check(
+      "restyled chat resolves its recipient for @tagging",
+      request?.payload?.mention?.username === "riya-kapoor" &&
+        request?.payload?.mention?.name === "Riya Kapoor",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
+
+  if (bubbleBButton) {
+    const before = sentMessages.length;
+    bubbleBButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+    const context = request?.payload?.postText || "";
+
+    check("chat bubble requested a reply", sent);
+    check(
+      "chat bubble reads only its own conversation",
+      context.includes("Noah Williams: Thank you so much") &&
+        !context.includes("talk soon") &&
+        !context.includes("Secret Corp"),
+      `(context: ${context})`
+    );
+    check(
+      "chat bubble resolves the right recipient",
+      request?.payload?.mention?.username === "noah-williams",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
+
+  windowStub.location = undefined;
+
+  // ------------------------------- open shadow DOM messaging overlay --------
+  // LinkedIn's newer compose overlay renders inside an open shadow root
+  // (#interop-outlet). Normally document.querySelectorAll cannot see it; the
+  // shadow-piercing scanner must still find the window and inject AI Reply.
+  const shadowHost = documentStub.createElement("div");
+  shadowHost.setAttribute("id", "interop-outlet");
+  const shadowApp = documentStub.createElement("div");
+  shadowApp.className = "interop-shadow-app";
+
+  const shadowBubble = documentStub.createElement("div");
+  shadowBubble.className = "msg-overlay-conversation-bubble";
+  shadowBubble.setAttribute("role", "dialog");
+  shadowBubble.setAttribute("aria-label", "Messaging");
+  shadowBubble.setAttribute(
+    "data-view-name",
+    "message-overlay-conversation-bubble-item"
+  );
+  shadowBubble.setAttribute(
+    "data-msg-overlay-conversation-bubble-is-minimized",
+    "false"
+  );
+  shadowApp.appendChild(shadowBubble);
+
+  const shadowHeader = documentStub.createElement("div");
+  shadowHeader.className = "msg-overlay-bubble-header";
+  shadowBubble.appendChild(shadowHeader);
+
+  const shadowProfileLink = documentStub.createElement("a");
+  shadowProfileLink.setAttribute(
+    "href",
+    "https://www.linkedin.com/in/nisha-verma/"
+  );
+  shadowHeader.appendChild(shadowProfileLink);
+
+  const shadowTitle = documentStub.createElement("h2");
+  shadowTitle.className = "msg-overlay-bubble-header__title";
+  shadowTitle.textContent = "Nisha Verma";
+  shadowProfileLink.appendChild(shadowTitle);
+
+  const shadowIncoming = documentStub.createElement("div");
+  shadowIncoming.className = "msg-s-event-listitem__body";
+  shadowIncoming.textContent = "Could you send over the revised launch timeline?";
+  shadowBubble.appendChild(shadowIncoming);
+
+  const shadowForm = documentStub.createElement("div");
+  shadowForm.className = "msg-form";
+  shadowBubble.appendChild(shadowForm);
+
+  const shadowEditor = documentStub.createElement("div");
+  shadowEditor.setAttribute("contenteditable", "true");
+  shadowEditor.setAttribute(
+    "aria-label",
+    "Write a message\u2026"
+  );
+  shadowForm.appendChild(shadowEditor);
+
+  const shadowFooter = documentStub.createElement("div");
+  shadowFooter.className = "msg-form__footer";
+  shadowForm.appendChild(shadowFooter);
+
+  const shadowRootFixture = {
+    host: shadowHost,
+    querySelectorAll(selector) {
+      return shadowApp.querySelectorAll(selector);
+    },
+    querySelector(selector) {
+      return shadowApp.querySelector(selector);
+    },
+  };
+  shadowHost.shadowRoot = shadowRootFixture;
+
+  // Simulate LinkedIn mounting the shadow host and its shadow tree.
+  body.appendChild(shadowHost);
+  observers.forEach((observer) => {
+    observer.callback([{ addedNodes: [shadowHost] }]);
+  });
+
+  const shadowButton = await waitForValue(
+    () => shadowBubble.querySelector(".ai-reply-msg-window"),
+    4000
+  );
+  check(
+    "chat window inside an open shadow root gets an AI Reply button",
+    Boolean(shadowButton)
+  );
+  check(
+    "only one inline button is added inside the shadow messaging composer",
+    shadowBubble.querySelectorAll(".ai-reply-msg-window").length === 1,
+    `(found ${shadowBubble.querySelectorAll(".ai-reply-msg-window").length})`
+  );
+
+  if (shadowButton) {
+    const before = sentMessages.length;
+    shadowButton.click();
+    const sent = await waitFor(
+      () => sentMessages.length > before,
+      4000
+    );
+    const request = sentMessages.slice(-1)[0];
+
+    check("shadow-root chat button requests a reply", sent);
+    check(
+      "shadow-root chat button reads the conversation in its shadow tree",
+      /revised launch timeline/i.test(request?.payload?.postText || ""),
+      `(context: ${request?.payload?.postText || ""})`
+    );
+    check(
+      "shadow-root chat button resolves the recipient @mention",
+      request?.payload?.mention?.username === "nisha-verma" &&
+        request?.payload?.mention?.name === "Nisha Verma",
+      `(mention: ${JSON.stringify(request?.payload?.mention)})`
+    );
+  }
 
   windowStub.location = undefined;
 

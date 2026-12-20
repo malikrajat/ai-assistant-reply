@@ -29,12 +29,8 @@ const UI_NOISE = [
   /Usage: \d+\/\d+/g,
 ];
 
-/**
- * Normalises scraped LinkedIn text into something worth sending to a model.
- */
-export function cleanupText(raw: string): string {
-  if (!raw) return "";
-
+/** Strips markdown/URL/UI noise without collapsing line breaks. */
+function stripNoise(raw: string): string {
   let text = raw
     .replace(ZERO_WIDTH, " ")
     .replace(MARKDOWN_LINK, "$1")
@@ -46,7 +42,29 @@ export function cleanupText(raw: string): string {
     text = text.replace(pattern, " ");
   });
 
-  return text.replace(/\s+/g, " ").trim();
+  return text;
+}
+
+/**
+ * Normalises scraped LinkedIn text into something worth sending to a model.
+ */
+export function cleanupText(raw: string): string {
+  if (!raw) return "";
+  return stripNoise(raw).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Same noise clean-up as cleanupText, but keeps line breaks so a conversation
+ * transcript keeps its per-message boundaries and ordering.
+ */
+export function cleanupMultilineText(raw: string): string {
+  if (!raw) return "";
+
+  return stripNoise(raw)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
 }
 
 /**
