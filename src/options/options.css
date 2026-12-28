@@ -318,6 +318,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  text-decoration: none;
 }
 
 .btn:disabled {
@@ -354,6 +355,41 @@ body {
 .btn-small {
   padding: 8px 16px;
   font-size: 13px;
+}
+
+.btn-sponsor {
+  background: #ea4aaa;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(234, 74, 170, 0.3);
+}
+
+.btn-sponsor:hover {
+  background: #d63d98;
+  color: #ffffff;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(234, 74, 170, 0.4);
+}
+
+.btn-sponsor:active {
+  transform: translateY(0);
+}
+
+.sponsor-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.support-text {
+  margin-top: 0;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.support-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 /* Status Messages */
@@ -514,7 +550,8 @@ body {
 .btn:focus-visible,
 .input:focus-visible,
 .radio-input:focus-visible,
-.slider:focus-visible {
+.slider:focus-visible,
+.checkbox-input:focus-visible {
   outline: 2px solid #667eea;
   outline-offset: 2px;
 }
