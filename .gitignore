@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 
+# Release artifacts created by `npm run zip`
+release/
+
 # TypeScript
 *.tsbuildinfo
 

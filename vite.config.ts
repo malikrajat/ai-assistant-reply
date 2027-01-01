@@ -112,7 +112,7 @@ export default defineConfig(({ mode }) => {
           }
 
           // Copy icon files if they exist
-          const iconSizes = ['16', '48', '128'];
+          const iconSizes = ['16', '32', '48', '128'];
           iconSizes.forEach(size => {
             const iconPath = `public/icons/icon${size}.png`;
             if (existsSync(iconPath)) {

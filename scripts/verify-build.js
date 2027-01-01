@@ -19,10 +19,8 @@ const requiredFiles = [
   'popup.js',
   'popup.css',
   'styles.css',
-];
-
-const optionalFiles = [
   'icons/icon16.png',
+  'icons/icon32.png',
   'icons/icon48.png',
   'icons/icon128.png',
 ];
@@ -41,15 +39,6 @@ requiredFiles.forEach((file) => {
   if (!exists) {
     hasErrors = true;
   }
-});
-
-// Check optional files
-console.log('\nOptional files:');
-optionalFiles.forEach((file) => {
-  const filePath = resolve(distDir, file);
-  const exists = existsSync(filePath);
-  const status = exists ? '✅' : '⚠️ ';
-  console.log(`  ${status} ${file}`);
 });
 
 if (hasErrors) {

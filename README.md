@@ -96,6 +96,7 @@ The same flow works for comments, LinkedIn messages and InMail, connection-reque
 
 - [See It In Action](#see-it-in-action)
 - [Quick Start](#quick-start)
+- [Package for Release](#package-for-release)
 - [Features](#features)
 - [Where It Works](#where-it-works)
 - [AI Providers](#ai-providers)
@@ -160,6 +161,24 @@ npm run build
 Then open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked** and select
 the generated `dist/` folder. Open the extension settings, pick a provider, paste the key and
 press **Test Connection**.
+
+### Package for release
+
+```bash
+npm run zip
+```
+
+This runs the full build and verification, then writes two archives to `release/`:
+
+- `ai-assistant-reply-<version>.zip` — upload this to the Chrome Web Store. It contains the built
+  extension only: `manifest.json` at the zip root, the bundles, HTML/CSS and all four icon sizes
+  (16, 32, 48 and 128 px). No source maps, tests, source code or store graphics.
+- `ai-assistant-reply-<version>-store-assets.zip` — the listing kit: icons, five 1280x800
+  screenshots, small (440x280) and marquee (1400x560) promo tiles, the store description
+  (`listing.md`), privacy policy and a submission checklist.
+
+`npm run pack` packages an existing `dist/` without rebuilding, and `npm run icons` regenerates
+all PNG icons from the icon geometry. Full details are in [store/README.md](store/README.md).
 
 ### Basic Usage
 
@@ -946,15 +965,25 @@ ai-assistant-reply/
 │       └── validation.ts       # Settings, key, text and URL validation
 ├── public/
 │   ├── manifest.json           # Manifest V3 definition
-│   └── icons/                  # 16/48/128 px icons + source SVG
+│   └── icons/                  # 16/32/48/128 px icons + source SVG
 ├── scripts/
 │   ├── dev.js                  # Both build passes in watch mode
+│   ├── generate-icons.mjs      # Dependency-free PNG icon renderer
+│   ├── pack.mjs                # Builds the extension zip and store-assets zip
+│   ├── reviewer-mock-server.mjs # Zero-dependency mock AI provider for reviewers
 │   ├── verify-build.js         # Checks every required dist/ file
 │   ├── smoke-test.js           # Fake LinkedIn DOM → boot → generate → insert
 │   └── prompt-test.js          # Prompt cleanup, grounding and provider request shapes
+├── store/
+│   ├── README.md               # Chrome Web Store submission checklist
+│   ├── listing.md              # Store name, descriptions, permission justifications, disclosures
+│   ├── privacy-policy.md       # Privacy policy to host at a public URL
+│   ├── screenshots/            # Five 1280x800 PNG store screenshots
+│   └── promo/                  # 440x280 and 1400x560 promo tiles
 ├── .github/workflows/ci.yml    # Build on main and qualifying tags
 ├── GITHUB_ACTIONS.md           # How to change the CI triggers safely
 ├── dist/                       # Build output (generated)
+├── release/                    # Zip archives from `npm run zip` (generated, git-ignored)
 ├── package.json
 ├── tsconfig.json
 ├── vite.config.ts
@@ -979,6 +1008,18 @@ npm run build
 
 # Clean build with explicit production mode
 npm run build:prod
+
+# Build, verify and create both release archives in release/
+npm run zip
+
+# Package the existing dist/ without rebuilding
+npm run pack
+
+# Regenerate the 16/32/48/128 px PNG icons from the icon geometry
+npm run icons
+
+# Run a local mock AI provider for reviewer / offline testing (http://127.0.0.1:8787/v1)
+npm run review:mock
 
 # Rebuild only the content script bundle
 npm run build:content
